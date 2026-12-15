@@ -90,6 +90,12 @@ pub fn eval_other(ev: &mut Evaluator, e: &Expr) -> Result<Value> {
             ev.on_date = saved;
             r
         }
+        Expr::Range(a, b) => {
+            let (va, vb) = (ev.eval(a)?, ev.eval(b)?);
+            let da = crate::functions::expect_date(ev, va, "a range start")?;
+            let db = crate::functions::expect_date(ev, vb, "a range end")?;
+            Ok(Value::Range(da, db))
+        }
         Expr::Convert {
             expr,
             target,

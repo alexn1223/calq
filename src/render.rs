@@ -89,6 +89,22 @@ pub fn render(v: &Value, notes: &mut Notes) -> Result<Rendered> {
             (t.clone(), format!("{t} (from {from} to {to})"))
         }
         Value::Text(t) => (t.clone(), t.clone()),
+        Value::Range(a, b) => (format!("{a}..{b}"), format!("{a} to {b}")),
+        Value::List(items) => {
+            let mut vals = Vec::new();
+            for it in items {
+                vals.push(render(it, notes)?.value);
+            }
+            let joined = vals.join(", ");
+            (
+                joined.clone(),
+                if joined.is_empty() {
+                    "(none)".into()
+                } else {
+                    joined
+                },
+            )
+        }
         Value::Bool(b) => (b.to_string(), b.to_string()),
         Value::DateTime(dt) => (dt.to_string(), dt.strftime("%a %Y-%m-%d %H:%M").to_string()),
         _ => return Err(CalqError::new(format!("cannot show a {kind} yet"))),
