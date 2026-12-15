@@ -14,6 +14,7 @@ pub mod money;
 pub mod num;
 pub mod parse;
 pub mod render;
+pub mod tz;
 pub mod units;
 pub mod value;
 

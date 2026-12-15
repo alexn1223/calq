@@ -74,6 +74,16 @@ pub fn render(v: &Value, notes: &mut Notes) -> Result<Rendered> {
             let t = span(s);
             (t.clone(), t)
         }
+        Value::Zoned(z) => (
+            z.to_string(),
+            format!("{} {}", z.strftime("%a"), crate::tz::describe(z)),
+        ),
+        Value::Date(d) => (d.to_string(), d.strftime("%a %Y-%m-%d").to_string()),
+        Value::Time(t) => {
+            let s = t.strftime("%H:%M").to_string();
+            (s.clone(), s)
+        }
+        Value::DateTime(dt) => (dt.to_string(), dt.strftime("%a %Y-%m-%d %H:%M").to_string()),
         _ => return Err(CalqError::new(format!("cannot show a {kind} yet"))),
     };
     Ok(Rendered { value, text, kind })

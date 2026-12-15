@@ -1,17 +1,94 @@
 //! Evaluation of time, date, range and conversion expressions.
 
-use crate::ast::{BinOp, Expr, Target};
+use crate::ast::{BinOp, Expr, Target, UnitExpr};
 use crate::error::{CalqError, Result};
 use crate::eval::Evaluator;
+use crate::num;
+use crate::tz;
 use crate::units;
-use crate::value::Value;
+use crate::value::{Dims, Quantity, Value};
+use jiff::tz::TimeZone;
+use jiff::{SignedDuration, Span, ZonedDateTime};
+use rust_decimal::Decimal;
 
-pub fn builtin_var(_ev: &mut Evaluator, name: &str) -> Result<Value> {
-    Ok(Value::Name(name.to_string()))
+pub fn builtin_var(ev: &mut Evaluator, name: &str) -> Result<Value> {
+    match name {
+        "now" => {
+            let z = ev.ctx.now.to_zoned_datetime(ev.ctx.local_zone.clone());
+            ev.notes.assume(format!(
+                "now shown in the system time zone {}",
+                ev.ctx.local_zone_name
+            ));
+            Ok(Value::Zoned(z))
+        }
+        "today" => {
+            let z = ev.ctx.now.to_zoned_datetime(ev.ctx.local_zone.clone());
+            ev.notes.assume(format!(
+                "today in the system time zone {}",
+                ev.ctx.local_zone_name
+            ));
+            Ok(Value::Date(z.date()))
+        }
+        _ => Ok(Value::Name(name.to_string())),
+    }
+}
+
+fn no_zone_error(what: &str) -> CalqError {
+    CalqError::new(format!("which time zone is {what} in?")).hint(
+        "write the zone after the time: 18:30 Kyiv -> UTC (cities, or IANA names like Europe/Kyiv)",
+    )
 }
 
 pub fn eval_other(ev: &mut Evaluator, e: &Expr) -> Result<Value> {
     match e {
+        Expr::Date(d) => Ok(Value::Date(*d)),
+        Expr::Instant(ts) => Ok(Value::Zoned(ts.to_zoned_datetime(TimeZone::UTC))),
+        Expr::Local {
+            time,
+            datetime,
+            zone,
+        } => {
+            let dt = match (datetime, time) {
+                (Some(dt), _) => Some(*dt),
+                (None, Some(t)) => ev.on_date.map(|d| d.to_datetime(*t)),
+                _ => None,
+            };
+            match (zone, dt, time) {
+                (Some(zname), Some(dt), _) => {
+                    let zone = tz::resolve(zname)?;
+                    tz::localize(dt, &zone).map(Value::Zoned)
+                }
+                (Some(zname), None, Some(t)) => {
+                    let zone = tz::resolve(zname)?;
+                    let today = ev.ctx.now.to_zoned_datetime(zone.tz.clone()).date();
+                    ev.notes.assume(format!(
+                        "date taken as today in {} ({today}); add 'on YYYY-MM-DD' for another day",
+                        zone.name
+                    ));
+                    tz::localize(today.to_datetime(*t), &zone).map(Value::Zoned)
+                }
+                (None, Some(dt), _) => Ok(Value::DateTime(dt)),
+                (None, None, Some(t)) => Ok(Value::Time(*t)),
+                _ => Err(CalqError::new("empty time expression")),
+            }
+        }
+        Expr::On { expr, date } => {
+            let d = match ev.eval(date)? {
+                Value::Date(d) => d,
+                Value::Name(n) => return Err(ev.unknown_name(&n)),
+                other => {
+                    return Err(CalqError::new(format!(
+                        "'on' needs a date, got {}",
+                        crate::render::kind_of(&other)
+                    ))
+                    .hint("18:30 Kyiv -> UTC on 2026-03-29"));
+                }
+            };
+            let saved = ev.on_date.replace(d);
+            let r = ev.eval(expr);
+            ev.on_date = saved;
+            r
+        }
         Expr::Convert {
             expr,
             target,
@@ -34,6 +111,15 @@ fn convert(
 ) -> Result<Value> {
     match v {
         Value::Num(q) => units::convert_to(&q, &target.unit, &mut ev.notes).map(Value::Num),
+        Value::Zoned(z) => {
+            let zone = tz::resolve(&target.raw)?;
+            let out = z.with_time_zone(zone.tz.clone());
+            ev.notes
+                .trace(format!("{} = {}", tz::describe(&z), tz::describe(&out)));
+            Ok(Value::Zoned(out))
+        }
+        Value::Time(t) => Err(no_zone_error(&t.strftime("%H:%M").to_string())),
+        Value::DateTime(dt) => Err(no_zone_error(&dt.strftime("%Y-%m-%d %H:%M").to_string())),
         Value::CalSpan(_) => Err(CalqError::new("months and years have no fixed length")
             .hint("use them on dates instead: 2026-01-31 + 1 month")),
         Value::Name(n) => Err(ev.unknown_name(&n)),
@@ -45,10 +131,109 @@ fn convert(
     }
 }
 
-pub fn binop_other(_ev: &mut Evaluator, op: BinOp, a: Value, b: Value) -> Result<Value> {
-    Err(CalqError::new(format!(
-        "cannot apply {op:?} to {} and {}",
-        crate::render::kind_of(&a),
-        crate::render::kind_of(&b)
-    )))
+/// A time quantity as something jiff can add: calendar days for day/week units,
+/// an exact duration otherwise.
+pub enum Step {
+    Calendar(Span),
+    Exact(SignedDuration),
+}
+
+pub fn time_step(ev: &mut Evaluator, q: &Quantity) -> Result<Step> {
+    if q.dims != Dims::base(2) {
+        return Err(CalqError::new(format!(
+            "cannot add {} to a date or time",
+            q.dims.describe()
+        ))
+        .hint("add durations such as 3 h, 30 min, 2 days, 1 month"));
+    }
+    let calendar_unit = q.display.as_ref().and_then(|d| match d.0.as_slice() {
+        [(n, 1)] if matches!(n.as_str(), "day" | "days" | "week" | "weeks") => Some(n.clone()),
+        _ => None,
+    });
+    if let Some(unit) = calendar_unit {
+        let n = num::to_int(q.value)
+            .and_then(|i| i32::try_from(i).ok())
+            .ok_or_else(|| {
+                CalqError::new(format!(
+                    "{} {unit} is not a whole number of days",
+                    num::fmt(q.value)
+                ))
+                .hint("use hours for fractions")
+            })?;
+        let days = if unit.starts_with("week") { n * 7 } else { n };
+        return Span::new()
+            .try_days(days)
+            .map(Step::Calendar)
+            .map_err(|e| CalqError::new(e.to_string()));
+    }
+    let secs = units::value_in(q, &UnitExpr(vec![("s".into(), 1)]), &mut ev.notes)?;
+    let whole = num::to_int(secs.trunc()).ok_or_else(|| CalqError::new("duration too large"))?;
+    let nanos = num::to_int(num::round(
+        num::mul(secs.fract(), Decimal::from(1_000_000_000))?,
+        0,
+    ))
+    .unwrap_or(0);
+    Ok(Step::Exact(SignedDuration::new(whole, nanos as i32)))
+}
+
+fn seconds_quantity(d: SignedDuration) -> Result<Value> {
+    let secs =
+        Decimal::from(d.as_secs()) + Decimal::from(d.subsec_nanos()) / Decimal::from(1_000_000_000);
+    Ok(Value::Num(Quantity {
+        value: secs,
+        dims: Dims::base(2),
+        display: Some(UnitExpr(vec![("s".into(), 1)])),
+    }))
+}
+
+fn zoned_step(z: &ZonedDateTime, step: Step, sub: bool) -> Result<ZonedDateTime> {
+    let r = match (step, sub) {
+        (Step::Calendar(s), false) => z.checked_add(s),
+        (Step::Calendar(s), true) => z.checked_sub(s),
+        (Step::Exact(d), false) => z.checked_add(d),
+        (Step::Exact(d), true) => z.checked_sub(d),
+    };
+    r.map_err(|e| CalqError::new(e.to_string()))
+}
+
+pub fn binop_other(ev: &mut Evaluator, op: BinOp, a: Value, b: Value) -> Result<Value> {
+    match (op, &a, &b) {
+        (BinOp::Add | BinOp::Sub, Value::Zoned(z), Value::Num(q)) => {
+            let step = time_step(ev, q)?;
+            zoned_step(z, step, op == BinOp::Sub).map(Value::Zoned)
+        }
+        (BinOp::Add, Value::Num(q), Value::Zoned(z)) => {
+            let step = time_step(ev, q)?;
+            zoned_step(z, step, false).map(Value::Zoned)
+        }
+        (BinOp::Add | BinOp::Sub, Value::Zoned(z), Value::CalSpan(s)) => {
+            let r = if op == BinOp::Add {
+                z.checked_add(*s)
+            } else {
+                z.checked_sub(*s)
+            };
+            r.map(Value::Zoned)
+                .map_err(|e| CalqError::new(e.to_string()))
+        }
+        (BinOp::Sub, Value::Zoned(x), Value::Zoned(y)) => seconds_quantity(x.duration_since(y)),
+        (_, Value::Time(_) | Value::DateTime(_), _)
+        | (_, _, Value::Time(_) | Value::DateTime(_)) => Err(no_zone_error("this time")
+            .hint("give times a zone before doing arithmetic: 2026-03-28 22:00 Kyiv + 6 h")),
+        _ => Err(CalqError::new(format!(
+            "cannot apply {} to {} and {}",
+            op_symbol(op),
+            crate::render::kind_of(&a),
+            crate::render::kind_of(&b)
+        ))),
+    }
+}
+
+pub fn op_symbol(op: BinOp) -> &'static str {
+    match op {
+        BinOp::Add => "+",
+        BinOp::Sub => "-",
+        BinOp::Mul => "*",
+        BinOp::Div => "/",
+        BinOp::Pow => "^",
+    }
 }
