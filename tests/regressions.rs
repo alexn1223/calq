@@ -98,7 +98,8 @@ fn i1_calendar_day_across_dst_is_explained() {
 // I2: locale numbers anywhere, with the right suggestion.
 #[test]
 fn i2_locale_numbers_inside_calls() {
-    err("max(1,500, 2,700)");
+    let a = err("max(1,500, 2,700)");
+    assert_eq!(a["suggestions"][0], "1500", "{a}");
     err("max(1,500)");
     assert_eq!(value("max(3,7,5)"), "7");
     assert_eq!(value("round(2.345,2)"), "2.35");

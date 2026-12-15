@@ -306,6 +306,10 @@ pub fn lex(src: &str) -> Result<Vec<Token>> {
                 while k < c.len() && (c[k].is_ascii_digit() || c[k] == ',' || c[k] == '.') {
                     k += 1;
                 }
+                // A trailing separator belongs to what follows: `max(1,500, 2)`.
+                while k > i && matches!(c[k - 1], ',' | '.') {
+                    k -= 1;
+                }
                 // Take in groups written before it with spaces: `1 500,50`.
                 let mut s0 = start;
                 loop {
