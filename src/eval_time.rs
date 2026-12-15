@@ -113,11 +113,29 @@ fn convert(
     ev: &mut Evaluator,
     v: Value,
     target: &Target,
-    _at: Option<&Expr>,
-    _via: Option<&str>,
+    at: Option<&Expr>,
+    via: Option<&str>,
 ) -> Result<Value> {
+    if !matches!(v, Value::Num(_)) && (at.is_some() || via.is_some()) {
+        return Err(CalqError::new(
+            "'@ date' and 'via' set an exchange rate, but this is not money",
+        )
+        .hint("use them on currency conversions: 100 USD -> UAH @ 2026-03-01"));
+    }
     match v {
-        Value::Num(q) => units::convert_to(&q, &target.unit, &mut ev.notes).map(Value::Num),
+        Value::Num(q) => {
+            let unit = units::normalize_currencies(&target.unit, &mut ev.notes);
+            let date = match at {
+                Some(e) => {
+                    let d = ev.eval(e)?;
+                    Some(crate::functions::expect_date(ev, d, "a rate date")?)
+                }
+                None => None,
+            };
+            let via = via.map(crate::money::parse_source).transpose()?;
+            crate::money::convert_quantity(&q, &unit, date, via, ev.ctx.rates, &mut ev.notes)
+                .map(Value::Num)
+        }
         Value::Zoned(z) => {
             let zone = tz::resolve(&target.raw)?;
             let out = z.with_time_zone(zone.tz.clone());

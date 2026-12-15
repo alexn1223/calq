@@ -173,6 +173,24 @@ pub fn is_currency(name: &str) -> bool {
     CURRENCIES.contains(&name)
 }
 
+/// `usd` -> `USD` when the name is not a unit but its upper case is a currency code;
+/// each rewrite is recorded as an assumption.
+pub fn normalize_currencies(u: &UnitExpr, notes: &mut Notes) -> UnitExpr {
+    UnitExpr(
+        u.0.iter()
+            .map(|(n, e)| {
+                let up = n.to_ascii_uppercase();
+                if *n != up && lookup(n).is_none() && is_currency(&up) {
+                    notes.assume(format!("read '{n}' as the currency code {up}"));
+                    (up, *e)
+                } else {
+                    (n.clone(), *e)
+                }
+            })
+            .collect(),
+    )
+}
+
 pub fn all_names() -> Vec<&'static str> {
     let mut v: Vec<&'static str> = UNITS.iter().flat_map(|d| d.names.iter().copied()).collect();
     v.extend(CURRENCIES.iter().copied());

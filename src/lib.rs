@@ -14,6 +14,7 @@ pub mod lex;
 pub mod money;
 pub mod num;
 pub mod parse;
+pub mod rates;
 pub mod render;
 pub mod tz;
 pub mod units;

@@ -71,7 +71,8 @@ impl<'a, 'r> Evaluator<'a, 'r> {
                         return calendar_span(*n, name);
                     }
                 }
-                crate::units::quantity(*n, u).map(Value::Num)
+                let u = crate::units::normalize_currencies(u, &mut self.notes);
+                crate::units::quantity(*n, &u).map(Value::Num)
             }
             Expr::Juxt(parts) => {
                 let mut acc: Option<Value> = None;

@@ -1,6 +1,6 @@
 use calq::Ctx;
 use calq::answer::Answer;
-use calq::money::FixedRates;
+use calq::rates::{HttpRates, default_cache_path};
 use clap::{Parser, Subcommand};
 use std::io::Read;
 use std::process::ExitCode;
@@ -45,7 +45,7 @@ fn main() -> ExitCode {
     };
     let local_zone = jiff::tz::TimeZone::system();
     let local_zone_name = local_zone.iana_name().unwrap_or("UTC").to_string();
-    let rates = FixedRates::empty();
+    let rates = HttpRates::new(default_cache_path(), cli.offline);
     let ctx = Ctx {
         now,
         local_zone,
