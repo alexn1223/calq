@@ -1,0 +1,24 @@
+[package]
+name = "calq"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+description = "Exact real-world calculator for AI agents: time zones, dates, working days, money on a date, units. CLI + MCP."
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/alexn1223/calq"
+readme = "README.md"
+keywords = ["calculator", "mcp", "agents", "timezone", "currency"]
+categories = ["command-line-utilities", "date-and-time"]
+
+[dependencies]
+clap = { version = "4.6", features = ["derive"] }
+jiff = { version = "1.1", features = ["tzdb-bundle-always"] }
+rust_decimal = "1.43"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

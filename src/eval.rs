@@ -1,0 +1,187 @@
+//! Evaluator: turns statements into values, writing every step into `notes`.
+
+use crate::Ctx;
+use crate::answer::Notes;
+use crate::ast::{BinOp, Expr, Stmt};
+use crate::error::{CalqError, Result, did_you_mean};
+use crate::num;
+use crate::value::{Quantity, Value};
+use jiff::civil::Date;
+use rust_decimal::Decimal;
+use std::collections::HashMap;
+
+pub const BUILTIN_NAMES: &[&str] = &["now", "today"];
+
+pub struct Evaluator<'a, 'r> {
+    pub ctx: &'a Ctx<'r>,
+    pub vars: HashMap<String, Value>,
+    pub notes: Notes,
+    /// Set by `on DATE` while the expression it applies to is evaluated.
+    pub on_date: Option<Date>,
+}
+
+impl<'a, 'r> Evaluator<'a, 'r> {
+    pub fn new(ctx: &'a Ctx<'r>) -> Self {
+        Evaluator {
+            ctx,
+            vars: HashMap::new(),
+            notes: Notes::default(),
+            on_date: None,
+        }
+    }
+
+    pub fn eval_stmt(&mut self, stmt: &Stmt) -> Result<Value> {
+        match stmt {
+            Stmt::Let(name, e) => {
+                let v = self.eval(e)?;
+                self.check_known(&v)?;
+                self.vars.insert(name.clone(), v.clone());
+                Ok(v)
+            }
+            Stmt::Expr(e) => {
+                let v = self.eval(e)?;
+                self.check_known(&v)?;
+                Ok(v)
+            }
+        }
+    }
+
+    pub fn unknown_name(&self, name: &str) -> CalqError {
+        let mut candidates: Vec<&str> = self.vars.keys().map(String::as_str).collect();
+        candidates.extend_from_slice(BUILTIN_NAMES);
+        candidates.extend(crate::functions::NAMES.iter().copied());
+        CalqError::new(format!("unknown name '{name}'"))
+            .hint("not a variable, unit, zone or function; define it with: let name = value")
+            .suggest(did_you_mean(name, &candidates))
+    }
+
+    fn check_known(&self, v: &Value) -> Result<()> {
+        match v {
+            Value::Name(n) => Err(self.unknown_name(n)),
+            _ => Ok(()),
+        }
+    }
+
+    pub fn eval(&mut self, e: &Expr) -> Result<Value> {
+        match e {
+            Expr::Num(n, None) => Ok(Value::Num(Quantity::number(*n))),
+            Expr::Num(n, Some(u)) => crate::units::quantity(*n, u).map(Value::Num),
+            Expr::Juxt(parts) => {
+                let mut acc: Option<Value> = None;
+                for p in parts {
+                    let v = self.eval(p)?;
+                    acc = Some(match acc {
+                        None => v,
+                        Some(a) => self.binop(BinOp::Add, a, v)?,
+                    });
+                }
+                Ok(acc.expect("juxtaposition has parts"))
+            }
+            Expr::Var(name) => self.var(name),
+            Expr::Neg(inner) => {
+                let v = self.eval(inner)?;
+                let zero = Value::Num(Quantity {
+                    value: Decimal::ZERO,
+                    ..self.as_quantity(&v)?.clone()
+                });
+                self.binop(BinOp::Sub, zero, v)
+            }
+            Expr::Bin(op, l, r) => {
+                // `A + X%` and `A - X%` scale A.
+                if let (BinOp::Add | BinOp::Sub, Expr::Percent(p)) = (op, r.as_ref()) {
+                    let a = self.eval(l)?;
+                    let pv = self.eval(p)?;
+                    let pct = self.plain_number(&pv, "a percentage")?;
+                    let frac = num::div_exact(pct, Decimal::ONE_HUNDRED, &mut self.notes)?;
+                    let factor = if *op == BinOp::Add {
+                        num::add(Decimal::ONE, frac)?
+                    } else {
+                        num::sub(Decimal::ONE, frac)?
+                    };
+                    let sign = if *op == BinOp::Add { "+" } else { "-" };
+                    let shown = self.short(&a);
+                    self.notes.trace(format!(
+                        "{shown} {sign} {}% = {shown} × {}",
+                        num::fmt(pct),
+                        num::fmt(factor)
+                    ));
+                    return self.binop(BinOp::Mul, a, Value::Num(Quantity::number(factor)));
+                }
+                let a = self.eval(l)?;
+                let b = self.eval(r)?;
+                self.binop(*op, a, b)
+            }
+            Expr::Percent(p) => {
+                let v = self.eval(p)?;
+                let pct = self.plain_number(&v, "a percentage")?;
+                Ok(Value::Num(Quantity::number(num::div_exact(
+                    pct,
+                    Decimal::ONE_HUNDRED,
+                    &mut self.notes,
+                )?)))
+            }
+            Expr::PercentOf(p, of) => {
+                let pv = self.eval(p)?;
+                let pct = self.plain_number(&pv, "a percentage")?;
+                let frac = num::div_exact(pct, Decimal::ONE_HUNDRED, &mut self.notes)?;
+                let base = self.eval(of)?;
+                self.notes.trace(format!(
+                    "{}% of {} = {} × {}",
+                    num::fmt(pct),
+                    self.short(&base),
+                    num::fmt(frac),
+                    self.short(&base)
+                ));
+                self.binop(BinOp::Mul, Value::Num(Quantity::number(frac)), base)
+            }
+            Expr::Call(name, args) => crate::functions::call(self, name, args),
+            _ => crate::eval_time::eval_other(self, e),
+        }
+    }
+
+    fn var(&mut self, name: &str) -> Result<Value> {
+        if let Some(v) = self.vars.get(name) {
+            return Ok(v.clone());
+        }
+        crate::eval_time::builtin_var(self, name)
+    }
+
+    pub fn as_quantity<'v>(&self, v: &'v Value) -> Result<&'v Quantity> {
+        match v {
+            Value::Num(q) => Ok(q),
+            Value::Name(n) => Err(self.unknown_name(n)),
+            other => Err(CalqError::new(format!(
+                "expected a number, got {}",
+                crate::render::kind_of(other)
+            ))),
+        }
+    }
+
+    pub fn plain_number(&self, v: &Value, what: &str) -> Result<Decimal> {
+        let q = self.as_quantity(v)?;
+        if !q.dims.is_none() {
+            return Err(CalqError::new(format!(
+                "{what} must be a plain number, got {}",
+                q.dims.describe()
+            )));
+        }
+        Ok(q.value)
+    }
+
+    /// A compact rendering for trace lines.
+    pub fn short(&self, v: &Value) -> String {
+        crate::render::render(v)
+            .map(|r| r.value)
+            .unwrap_or_else(|_| "?".into())
+    }
+
+    pub fn binop(&mut self, op: BinOp, a: Value, b: Value) -> Result<Value> {
+        match (&a, &b) {
+            (Value::Num(x), Value::Num(y)) => {
+                crate::units::arith(op, x, y, &mut self.notes).map(Value::Num)
+            }
+            (Value::Name(n), _) | (_, Value::Name(n)) => Err(self.unknown_name(n)),
+            _ => crate::eval_time::binop_other(self, op, a, b),
+        }
+    }
+}

@@ -1,0 +1,93 @@
+use calq::Ctx;
+use calq::answer::Answer;
+use calq::money::FixedRates;
+use clap::{Parser, Subcommand};
+use std::io::Read;
+use std::process::ExitCode;
+
+#[derive(Parser)]
+#[command(
+    name = "calq",
+    version,
+    about = "Exact real-world calculator for AI agents: time zones, dates, working days, money, units"
+)]
+struct Cli {
+    /// Pretend the current time is this RFC 3339 instant (for reproducible runs).
+    #[arg(long, global = true)]
+    now: Option<String>,
+    /// Never touch the network; rates come from the local cache only.
+    #[arg(long, global = true)]
+    offline: bool,
+    /// Print one readable line per answer instead of JSON.
+    #[arg(long, short, global = true)]
+    text: bool,
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Evaluate a query (use - to read it from stdin).
+    Eval { query: String },
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    let now = match &cli.now {
+        Some(s) => match s.parse::<jiff::Timestamp>() {
+            Ok(t) => t,
+            Err(e) => {
+                eprintln!("calq: invalid --now '{s}': {e}");
+                return ExitCode::from(2);
+            }
+        },
+        None => jiff::Timestamp::now(),
+    };
+    let local_zone = jiff::tz::TimeZone::system();
+    let local_zone_name = local_zone.iana_name().unwrap_or("UTC").to_string();
+    let rates = FixedRates::empty();
+    let ctx = Ctx {
+        now,
+        local_zone,
+        local_zone_name,
+        rates: &rates,
+    };
+
+    match cli.command {
+        Command::Eval { query } => {
+            let query = if query == "-" {
+                let mut s = String::new();
+                if std::io::stdin().read_to_string(&mut s).is_err() {
+                    eprintln!("calq: could not read stdin");
+                    return ExitCode::from(2);
+                }
+                s
+            } else {
+                query
+            };
+            let answers = calq::eval_query(&query, &ctx);
+            print_answers(&answers, cli.text)
+        }
+    }
+}
+
+fn print_answers(answers: &[Answer], text: bool) -> ExitCode {
+    if answers.is_empty() {
+        eprintln!("calq: empty query (try: calq eval \"18:30 Kyiv -> UTC\")");
+        return ExitCode::from(2);
+    }
+    if text {
+        for a in answers {
+            println!("{}", a.text_line());
+        }
+    } else if answers.len() == 1 {
+        println!("{}", serde_json::to_string(&answers[0]).unwrap());
+    } else {
+        println!("{}", serde_json::to_string(answers).unwrap());
+    }
+    if answers.iter().all(Answer::is_ok) {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(1)
+    }
+}

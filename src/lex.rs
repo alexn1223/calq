@@ -1,0 +1,322 @@
+//! Lexer. Dates, times and date-times are single tokens, so `2026-03-29` is a date,
+//! never a subtraction.
+
+use crate::error::{CalqError, Result};
+use jiff::Timestamp;
+use jiff::civil::{Date, DateTime, Time};
+use jiff::tz::Offset;
+use rust_decimal::Decimal;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kw {
+    In,
+    To,
+    Of,
+    On,
+    Via,
+    Per,
+    Let,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Tok {
+    Num(Decimal, String),
+    Date(Date),
+    Time(Time),
+    DateTime(DateTime),
+    Instant(Timestamp),
+    Ident(String),
+    Kw(Kw),
+    Plus,
+    Minus,
+    Star,
+    Slash,
+    Caret,
+    Percent,
+    LParen,
+    RParen,
+    Comma,
+    DotDot,
+    Arrow,
+    Eq,
+    At,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Token {
+    pub tok: Tok,
+    pub space_before: bool,
+}
+
+impl Tok {
+    pub fn describe(&self) -> String {
+        match self {
+            Tok::Num(_, raw) => raw.clone(),
+            Tok::Date(d) => d.to_string(),
+            Tok::Time(t) => t.to_string(),
+            Tok::DateTime(dt) => dt.to_string(),
+            Tok::Instant(ts) => ts.to_string(),
+            Tok::Ident(s) => s.clone(),
+            Tok::Kw(k) => format!("{k:?}").to_lowercase(),
+            Tok::Plus => "+".into(),
+            Tok::Minus => "-".into(),
+            Tok::Star => "*".into(),
+            Tok::Slash => "/".into(),
+            Tok::Caret => "^".into(),
+            Tok::Percent => "%".into(),
+            Tok::LParen => "(".into(),
+            Tok::RParen => ")".into(),
+            Tok::Comma => ",".into(),
+            Tok::DotDot => "..".into(),
+            Tok::Arrow => "->".into(),
+            Tok::Eq => "=".into(),
+            Tok::At => "@".into(),
+        }
+    }
+}
+
+fn digits_at(c: &[char], i: usize, n: usize) -> bool {
+    i + n <= c.len() && c[i..i + n].iter().all(|ch| ch.is_ascii_digit())
+}
+
+fn num_at(c: &[char], i: usize, n: usize) -> i64 {
+    c[i..i + n]
+        .iter()
+        .fold(0, |acc, ch| acc * 10 + ch.to_digit(10).unwrap() as i64)
+}
+
+/// `HH:MM` or `H:MM`, optional `:SS`. Returns (time, chars consumed).
+fn time_at(c: &[char], i: usize) -> Option<(i64, i64, i64, usize)> {
+    let hlen = if digits_at(c, i, 2) && c.get(i + 2) == Some(&':') {
+        2
+    } else if digits_at(c, i, 1) && c.get(i + 1) == Some(&':') {
+        1
+    } else {
+        return None;
+    };
+    let m0 = i + hlen + 1;
+    if !digits_at(c, m0, 2) {
+        return None;
+    }
+    let mut end = m0 + 2;
+    let mut sec = 0;
+    if c.get(end) == Some(&':') && digits_at(c, end + 1, 2) {
+        sec = num_at(c, end + 1, 2);
+        end += 3;
+    }
+    if c.get(end).is_some_and(|ch| ch.is_ascii_digit()) {
+        return None;
+    }
+    Some((num_at(c, i, hlen), num_at(c, m0, 2), sec, end - i))
+}
+
+fn make_time(h: i64, m: i64, s: i64) -> Result<Time> {
+    Time::new(h as i8, m as i8, s as i8, 0).map_err(|_| {
+        CalqError::new(format!("invalid time {h:02}:{m:02}")).hint("hours 0-23, minutes 0-59")
+    })
+}
+
+fn number_format_error(raw: &str) -> CalqError {
+    let suggestion = if raw.contains('.') {
+        raw.replace(',', "")
+    } else {
+        let last = raw.rsplit(',').next().unwrap_or("");
+        if last.len() == 3 {
+            raw.replace(',', "")
+        } else {
+            raw.replace(',', ".")
+        }
+    };
+    CalqError::new(format!("unsupported number format '{raw}'"))
+        .hint("write numbers like 1500.50 (dot for decimals, _ to group thousands)")
+        .suggest([suggestion])
+}
+
+pub fn lex(src: &str) -> Result<Vec<Token>> {
+    let c: Vec<char> = src.chars().collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    let mut depth = 0i32;
+    let mut space = true;
+    while i < c.len() {
+        let ch = c[i];
+        if ch.is_whitespace() {
+            space = true;
+            i += 1;
+            continue;
+        }
+        let push = |out: &mut Vec<Token>, tok: Tok, space: &mut bool| {
+            out.push(Token {
+                tok,
+                space_before: *space,
+            });
+            *space = false;
+        };
+
+        // Date, date-time, instant.
+        if digits_at(&c, i, 4)
+            && c.get(i + 4) == Some(&'-')
+            && digits_at(&c, i + 5, 2)
+            && c.get(i + 7) == Some(&'-')
+            && digits_at(&c, i + 8, 2)
+            && !c.get(i + 10).is_some_and(|x| x.is_ascii_digit())
+        {
+            let (y, mo, d) = (num_at(&c, i, 4), num_at(&c, i + 5, 2), num_at(&c, i + 8, 2));
+            let date = Date::new(y as i16, mo as i8, d as i8).map_err(|_| {
+                CalqError::new(format!("invalid date {y:04}-{mo:02}-{d:02}"))
+                    .hint("dates are YYYY-MM-DD and must exist")
+            })?;
+            let mut j = i + 10;
+            let sep = c.get(j).copied();
+            let time = match sep {
+                Some('T') | Some('t') | Some(' ') => time_at(&c, j + 1),
+                _ => None,
+            };
+            if let Some((h, m, s, len)) = time {
+                j += 1 + len;
+                let dt = date.to_datetime(make_time(h, m, s)?);
+                // Attached offset: Z or ±HH:MM.
+                let offset = match c.get(j) {
+                    Some('Z') | Some('z') if !c.get(j + 1).is_some_and(|x| x.is_alphanumeric()) => {
+                        j += 1;
+                        Some(0)
+                    }
+                    Some(sign @ ('+' | '-'))
+                        if digits_at(&c, j + 1, 2)
+                            && c.get(j + 3) == Some(&':')
+                            && digits_at(&c, j + 4, 2) =>
+                    {
+                        let secs = (num_at(&c, j + 1, 2) * 3600 + num_at(&c, j + 4, 2) * 60) as i32;
+                        let secs = if *sign == '-' { -secs } else { secs };
+                        j += 6;
+                        Some(secs)
+                    }
+                    _ => None,
+                };
+                let tok = match offset {
+                    Some(secs) => {
+                        let off = Offset::from_seconds(secs)
+                            .map_err(|_| CalqError::new("invalid UTC offset"))?;
+                        let ts = off
+                            .to_timestamp(dt)
+                            .map_err(|e| CalqError::new(e.to_string()))?;
+                        Tok::Instant(ts)
+                    }
+                    None => Tok::DateTime(dt),
+                };
+                push(&mut out, tok, &mut space);
+            } else {
+                push(&mut out, Tok::Date(date), &mut space);
+            }
+            i = j;
+            continue;
+        }
+
+        // Time of day.
+        if ch.is_ascii_digit() {
+            if let Some((h, m, s, len)) = time_at(&c, i) {
+                push(&mut out, Tok::Time(make_time(h, m, s)?), &mut space);
+                i += len;
+                continue;
+            }
+        }
+
+        // Number.
+        if ch.is_ascii_digit()
+            || (ch == '.'
+                && c.get(i + 1).is_some_and(|x| x.is_ascii_digit())
+                && c.get(i.wrapping_sub(1)) != Some(&'.'))
+        {
+            let start = i;
+            while i < c.len() && (c[i].is_ascii_digit() || c[i] == '_') {
+                i += 1;
+            }
+            if c.get(i) == Some(&'.') && c.get(i + 1).is_some_and(|x| x.is_ascii_digit()) {
+                i += 1;
+                while i < c.len() && (c[i].is_ascii_digit() || c[i] == '_') {
+                    i += 1;
+                }
+            }
+            if depth == 0
+                && c.get(i) == Some(&',')
+                && c.get(i + 1).is_some_and(|x| x.is_ascii_digit())
+            {
+                let mut k = i;
+                while k < c.len() && (c[k].is_ascii_digit() || c[k] == ',' || c[k] == '.') {
+                    k += 1;
+                }
+                let raw: String = c[start..k].iter().collect();
+                return Err(number_format_error(&raw));
+            }
+            let raw: String = c[start..i].iter().collect();
+            let clean = raw.replace('_', "");
+            let d = Decimal::from_str_exact(&clean).map_err(|_| {
+                CalqError::new(format!("number '{raw}' is out of range"))
+                    .hint("calq keeps up to 28 significant digits")
+            })?;
+            push(&mut out, Tok::Num(d, clean), &mut space);
+            continue;
+        }
+
+        // Identifier or keyword.
+        if ch.is_alphabetic() || ch == '_' || ch == '°' {
+            let start = i;
+            i += 1;
+            while i < c.len() && (c[i].is_alphanumeric() || c[i] == '_') {
+                i += 1;
+            }
+            let word: String = c[start..i].iter().collect();
+            let tok = match word.as_str() {
+                "in" => Tok::Kw(Kw::In),
+                "to" => Tok::Kw(Kw::To),
+                "of" => Tok::Kw(Kw::Of),
+                "on" => Tok::Kw(Kw::On),
+                "via" => Tok::Kw(Kw::Via),
+                "per" => Tok::Kw(Kw::Per),
+                "let" => Tok::Kw(Kw::Let),
+                _ => Tok::Ident(word),
+            };
+            push(&mut out, tok, &mut space);
+            continue;
+        }
+
+        let two: String = c[i..(i + 2).min(c.len())].iter().collect();
+        let (tok, len) = match (two.as_str(), ch) {
+            ("->", _) => (Tok::Arrow, 2),
+            ("..", _) => (Tok::DotDot, 2),
+            (_, '→') => (Tok::Arrow, 1),
+            (_, '+') => (Tok::Plus, 1),
+            (_, '-') | (_, '−') => (Tok::Minus, 1),
+            (_, '*') | (_, '×') | (_, '·') => (Tok::Star, 1),
+            (_, '/') | (_, '÷') => (Tok::Slash, 1),
+            (_, '^') => (Tok::Caret, 1),
+            (_, '%') => (Tok::Percent, 1),
+            (_, '(') => {
+                depth += 1;
+                (Tok::LParen, 1)
+            }
+            (_, ')') => {
+                depth -= 1;
+                (Tok::RParen, 1)
+            }
+            (_, ',') => (Tok::Comma, 1),
+            (_, '=') => (Tok::Eq, 1),
+            (_, '@') => (Tok::At, 1),
+            _ => {
+                return Err(CalqError::new(format!("unexpected character '{ch}'"))
+                    .hint("operators are + - * / ^ % -> .. @; call explain for the syntax"));
+            }
+        };
+        push(&mut out, tok, &mut space);
+        i += len;
+    }
+    Ok(out)
+}
+
+/// Split a batch into statements on `;` and newlines.
+pub fn split_statements(src: &str) -> Vec<&str> {
+    src.split([';', '\n'])
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect()
+}
