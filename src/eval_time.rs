@@ -56,7 +56,10 @@ pub fn eval_other(ev: &mut Evaluator, e: &Expr) -> Result<Value> {
         } => {
             let dt = match (datetime, time) {
                 (Some(dt), _) => Some(*dt),
-                (None, Some(t)) => ev.on_date.map(|d| d.to_datetime(*t)),
+                (None, Some(t)) => ev.on_date.map(|d| {
+                    ev.on_used = true;
+                    d.to_datetime(*t)
+                }),
                 _ => None,
             };
             match (zone, dt, time) {
@@ -92,9 +95,19 @@ pub fn eval_other(ev: &mut Evaluator, e: &Expr) -> Result<Value> {
                     .hint("18:30 Kyiv -> UTC on 2026-03-29"));
                 }
             };
-            let saved = ev.on_date.replace(d);
+            let saved = (ev.on_date.replace(d), ev.on_used);
+            ev.on_used = false;
             let r = ev.eval(expr);
-            ev.on_date = saved;
+            let used = ev.on_used;
+            (ev.on_date, ev.on_used) = (saved.0, saved.1 || used);
+            if !used {
+                return Err(CalqError::new(format!(
+                    "'on {d}' has no effect here: it sets the day of a clock time without a date"
+                ))
+                .hint(format!(
+                    "18:30 Kyiv -> UTC on {d}; for an exchange-rate date use @ {d}: 100 USD -> UAH @ {d}"
+                )));
+            }
             r
         }
         Expr::Range(a, b) => {
@@ -228,34 +241,88 @@ fn duration_quantity(d: SignedDuration) -> Result<Value> {
     }))
 }
 
-fn zoned_step(z: &ZonedDateTime, step: Step, sub: bool) -> Result<ZonedDateTime> {
-    let r = match (step, sub) {
-        (Step::Calendar(s), false) => z.checked_add(s),
-        (Step::Calendar(s), true) => z.checked_sub(s),
-        (Step::Exact(d), false) => z.checked_add(d),
-        (Step::Exact(d), true) => z.checked_sub(d),
+fn zoned_step(
+    ev: &mut Evaluator,
+    z: &ZonedDateTime,
+    step: Step,
+    sub: bool,
+) -> Result<ZonedDateTime> {
+    match step {
+        Step::Calendar(s) => zoned_calendar(ev, z, s, sub),
+        Step::Exact(d) => if sub {
+            z.checked_sub(d)
+        } else {
+            z.checked_add(d)
+        }
+        .map_err(|e| CalqError::new(e.to_string())),
+    }
+}
+
+/// Calendar arithmetic on a zoned time: move the wall clock, then localise again, so a
+/// result in a DST gap or fold is an error (not resolved silently), a clamped month end
+/// warns, and a calendar day that is not 24 h is explained.
+fn zoned_calendar(
+    ev: &mut Evaluator,
+    z: &ZonedDateTime,
+    sp: Span,
+    sub: bool,
+) -> Result<ZonedDateTime> {
+    let civil = z.datetime();
+    let moved = if sub {
+        civil.checked_sub(sp)
+    } else {
+        civil.checked_add(sp)
+    }
+    .map_err(|e| CalqError::new(e.to_string()))?;
+    if (sp.get_months() != 0 || sp.get_years() != 0) && moved.day() != civil.day() {
+        ev.notes.warn(format!(
+            "day clamped from {} to {}: {}-{:02} has {} days",
+            civil.day(),
+            moved.day(),
+            moved.year(),
+            moved.month(),
+            moved.date().days_in_month()
+        ));
+    }
+    let zone = tz::Zone {
+        tz: z.time_zone().clone(),
+        name: tz::zone_name(z),
     };
-    r.map_err(|e| CalqError::new(e.to_string()))
+    let out = tz::localize(moved, &zone)?;
+    if out.offset() != z.offset() {
+        let secs = out.duration_since(z).as_secs().abs();
+        let days = (sp.get_days() as i64 + sp.get_weeks() as i64 * 7).abs();
+        if days > 0 && secs != days * 86_400 {
+            ev.notes.trace(format!(
+                "{} calendar day(s) across a clock change = {} of elapsed time (use h for exact hours)",
+                days,
+                fmt_elapsed(secs)
+            ));
+        }
+    }
+    Ok(out)
+}
+
+fn fmt_elapsed(secs: i64) -> String {
+    if secs % 3600 == 0 {
+        format!("{} h", secs / 3600)
+    } else {
+        format!("{} min", secs / 60)
+    }
 }
 
 pub fn binop_other(ev: &mut Evaluator, op: BinOp, a: Value, b: Value) -> Result<Value> {
     match (op, &a, &b) {
         (BinOp::Add | BinOp::Sub, Value::Zoned(z), Value::Num(q)) => {
             let step = time_step(ev, q)?;
-            zoned_step(z, step, op == BinOp::Sub).map(Value::Zoned)
+            zoned_step(ev, z, step, op == BinOp::Sub).map(Value::Zoned)
         }
         (BinOp::Add, Value::Num(q), Value::Zoned(z)) => {
             let step = time_step(ev, q)?;
-            zoned_step(z, step, false).map(Value::Zoned)
+            zoned_step(ev, z, step, false).map(Value::Zoned)
         }
         (BinOp::Add | BinOp::Sub, Value::Zoned(z), Value::CalSpan(s)) => {
-            let r = if op == BinOp::Add {
-                z.checked_add(*s)
-            } else {
-                z.checked_sub(*s)
-            };
-            r.map(Value::Zoned)
-                .map_err(|e| CalqError::new(e.to_string()))
+            zoned_calendar(ev, z, *s, op == BinOp::Sub).map(Value::Zoned)
         }
         (BinOp::Sub, Value::Zoned(x), Value::Zoned(y)) => duration_quantity(x.duration_since(y)),
         (BinOp::Add | BinOp::Sub, Value::Date(d), Value::CalSpan(sp)) => {

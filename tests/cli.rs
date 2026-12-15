@@ -61,3 +61,10 @@ fn sources_prints_json_report() {
     assert!(v["tzdb"]["version"].as_str().unwrap().starts_with("20"));
     assert_eq!(v["rates"]["offline"], true);
 }
+
+#[test]
+fn query_may_start_with_minus() {
+    let (out, code) = calq(&["eval", "--text", "-5 degC -> degF"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.starts_with("23"), "{out}");
+}

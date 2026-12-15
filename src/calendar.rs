@@ -52,7 +52,7 @@ impl Region {
 /// Orthodox Easter (Julian computus, Meeus), as a Gregorian date. Valid 1900–2099.
 pub fn orthodox_easter(year: i16) -> Date {
     let y = i32::from(year);
-    let (a, b, c) = (y % 4, y % 7, y % 19);
+    let (a, b, c) = (y.rem_euclid(4), y.rem_euclid(7), y.rem_euclid(19));
     let d = (19 * c + 15) % 30;
     let e = (2 * a + 4 * b - d + 34) % 7;
     let month = (d + e + 114) / 31;
@@ -146,6 +146,10 @@ pub fn day_off(region: &Region, d: Date, notes: &mut Notes) -> Option<String> {
     };
     if is_weekend(d) {
         return Some("weekend".into());
+    }
+    if calendar && !(1900..=2199).contains(&d.year()) {
+        notes.assume("public holidays outside 1900–2199 are not modelled; weekends only");
+        return None;
     }
     if calendar {
         if d.year() < 2024 {

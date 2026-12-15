@@ -35,11 +35,11 @@ impl Dims {
     pub fn combine(&self, other: &Dims, sign: i8) -> Dims {
         let mut out = self.clone();
         for i in 0..5 {
-            out.base[i] += sign * other.base[i];
+            out.base[i] = out.base[i].saturating_add(sign.saturating_mul(other.base[i]));
         }
         for (k, v) in &other.cur {
             let e = out.cur.entry(k.clone()).or_insert(0);
-            *e += sign * v;
+            *e = e.saturating_add(sign.saturating_mul(*v));
         }
         out.cur.retain(|_, v| *v != 0);
         out
@@ -47,13 +47,22 @@ impl Dims {
     pub fn pow(&self, n: i8) -> Dims {
         let mut out = self.clone();
         for b in out.base.iter_mut() {
-            *b *= n;
+            *b = b.saturating_mul(n);
         }
         for v in out.cur.values_mut() {
-            *v *= n;
+            *v = v.saturating_mul(n);
         }
         out.cur.retain(|_, v| *v != 0);
         out
+    }
+    /// The largest exponent in absolute value (to refuse absurd units like m^254).
+    pub fn max_exponent(&self) -> i8 {
+        self.base
+            .iter()
+            .chain(self.cur.values())
+            .map(|e| e.saturating_abs())
+            .max()
+            .unwrap_or(0)
     }
     /// Only money: exactly one currency to the first power, nothing else.
     pub fn money_code(&self) -> Option<&str> {

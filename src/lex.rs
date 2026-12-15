@@ -162,9 +162,21 @@ fn currency_symbol_hint(c: &[char], i: usize) -> Option<String> {
 }
 
 fn number_format_error(raw: &str) -> CalqError {
-    let suggestion = if raw.contains('.') {
-        raw.replace(',', "")
+    let compact: String = raw
+        .chars()
+        .filter(|ch| !matches!(ch, ' ' | '\u{a0}' | '\u{202f}'))
+        .collect();
+    let suggestion = if compact.contains('.') && compact.contains(',') {
+        // The separator that comes last is the decimal one: 1.500,50 or 1,500.50.
+        if compact.rfind(',') > compact.rfind('.') {
+            compact.replace('.', "").replace(',', ".")
+        } else {
+            compact.replace(',', "")
+        }
+    } else if compact.contains('.') {
+        compact.replace(',', "")
     } else {
+        let raw = compact.as_str();
         let last = raw.rsplit(',').next().unwrap_or("");
         if last.len() == 3 {
             raw.replace(',', "")
@@ -173,7 +185,7 @@ fn number_format_error(raw: &str) -> CalqError {
         }
     };
     CalqError::new(format!("unsupported number format '{raw}'"))
-        .hint("write numbers like 1500.50 (dot for decimals, _ to group thousands)")
+        .hint("write numbers like 1500.50 (dot for decimals, _ to group thousands); in a call, put a space after each comma: max(1, 500)")
         .suggest([suggestion])
 }
 
@@ -282,15 +294,36 @@ pub fn lex(src: &str) -> Result<Vec<Token>> {
                     i += 1;
                 }
             }
-            if depth == 0
-                && c.get(i) == Some(&',')
-                && c.get(i + 1).is_some_and(|x| x.is_ascii_digit())
-            {
+            // A comma inside a number: always at top level; inside a call only in the
+            // thousands shape `1,500` (no space, exactly three digits), since
+            // `max(3,7)` and `round(2.345,2)` use commas as separators.
+            let after = c[(i + 1).min(c.len())..]
+                .iter()
+                .take_while(|x| x.is_ascii_digit())
+                .count();
+            if c.get(i) == Some(&',') && after > 0 && (depth == 0 || after == 3) {
                 let mut k = i;
                 while k < c.len() && (c[k].is_ascii_digit() || c[k] == ',' || c[k] == '.') {
                     k += 1;
                 }
-                let raw: String = c[start..k].iter().collect();
+                // Take in groups written before it with spaces: `1 500,50`.
+                let mut s0 = start;
+                loop {
+                    let mut j = s0;
+                    while j > 0 && matches!(c[j - 1], ' ' | '\u{a0}' | '\u{202f}') {
+                        j -= 1;
+                    }
+                    let mut g = j;
+                    while g > 0 && c[g - 1].is_ascii_digit() {
+                        g -= 1;
+                    }
+                    if g < j && j < s0 && j - g <= 3 && (g == 0 || !c[g - 1].is_alphanumeric()) {
+                        s0 = g;
+                    } else {
+                        break;
+                    }
+                }
+                let raw: String = c[s0..k].iter().collect();
                 return Err(number_format_error(&raw));
             }
             // Scientific notation, written without spaces: 1e6, 2.5E-3 (still exact).

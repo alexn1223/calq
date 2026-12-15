@@ -313,7 +313,7 @@ fn note_rate(p: &RatePoint, date: Option<Date>, notes: &mut Notes) {
             p.published
         )),
         Some(d) if d != p.published && !p.stale => notes.assume(format!(
-            "{src} has no {} rate for {d} (it publishes on working days only); used {}, the last one before it",
+            "{src} has no {} rate for {d} (a weekend or holiday, or not published yet); used {}, the last one before it",
             p.currency, p.published
         )),
         _ => {}

@@ -113,3 +113,16 @@ fn live_latest_nbu() {
     let p = r.rate(Source::Nbu, "EUR", None).unwrap();
     assert!(p.per_unit > Decimal::from(30), "{p:?}");
 }
+
+#[test]
+fn offline_latest_from_cache_is_stale() {
+    let path = temp_cache("latest-stale");
+    std::fs::write(
+        &path,
+        r#"{"nbu:USD:latest":{"rate":"41.5","published":"2026-12-01","fetched":0}}"#,
+    )
+    .unwrap();
+    let r = HttpRates::new(path, true);
+    let p = r.rate(Source::Nbu, "USD", None).unwrap();
+    assert!(p.stale, "{p:?}");
+}

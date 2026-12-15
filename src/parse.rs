@@ -15,8 +15,40 @@ pub fn parse_batch(src: &str) -> Vec<Result<Stmt>> {
         .collect()
 }
 
+/// Limits that keep recursion far from the stack size, even on a 2 MB thread.
+const MAX_TOKENS: usize = 400;
+const MAX_NESTING: usize = 32;
+
 pub fn parse_statement(src: &str) -> Result<Stmt> {
     let toks = lex(src)?;
+    if toks.len() > MAX_TOKENS {
+        return Err(CalqError::new(format!(
+            "statement too long ({} tokens, at most {MAX_TOKENS})",
+            toks.len()
+        ))
+        .hint("split it into several lines; use 'let' to carry values between them"));
+    }
+    let (mut depth, mut deepest, mut unary_run, mut longest_run) = (0usize, 0usize, 0usize, 0usize);
+    for t in &toks {
+        match t.tok {
+            Tok::LParen => depth += 1,
+            Tok::RParen => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        deepest = deepest.max(depth);
+        unary_run = if matches!(t.tok, Tok::Minus | Tok::Plus) {
+            unary_run + 1
+        } else {
+            0
+        };
+        longest_run = longest_run.max(unary_run);
+    }
+    if deepest > MAX_NESTING || longest_run > MAX_NESTING {
+        return Err(CalqError::new(format!(
+            "expression nested too deeply (at most {MAX_NESTING} levels)"
+        ))
+        .hint("split it into several lines with 'let'"));
+    }
     let mut p = Parser { toks, i: 0 };
     let stmt = if p.eat(&Tok::Kw(Kw::Let)) {
         let name = match p.next() {

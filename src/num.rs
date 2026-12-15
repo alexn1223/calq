@@ -17,8 +17,17 @@ pub fn sub(a: Decimal, b: Decimal) -> Result<Decimal> {
     a.checked_sub(b).ok_or_else(overflow)
 }
 
+fn underflow() -> CalqError {
+    CalqError::new("result too small: it rounds to 0 at 28 decimal places")
+        .hint("scale the units instead, for example work in mm or µm rather than km")
+}
+
 pub fn mul(a: Decimal, b: Decimal) -> Result<Decimal> {
-    a.checked_mul(b).ok_or_else(overflow)
+    let r = a.checked_mul(b).ok_or_else(overflow)?;
+    if r.is_zero() && !a.is_zero() && !b.is_zero() {
+        return Err(underflow());
+    }
+    Ok(r)
 }
 
 /// Division that warns when the result had to be rounded.
@@ -27,13 +36,23 @@ pub fn div_exact(a: Decimal, b: Decimal, notes: &mut Notes) -> Result<Decimal> {
         return Err(CalqError::new("division by zero"));
     }
     let q = a.checked_div(b).ok_or_else(overflow)?;
+    if q.is_zero() && !a.is_zero() {
+        return Err(underflow());
+    }
     // rust_decimal rounds only when the quotient needs more than its precision, and
     // multiplying back rounds too, so check the digit count instead.
     let digits = q.normalize().mantissa().unsigned_abs().to_string().len();
     if digits >= 28 {
         notes.warn("result rounded to 28 significant digits (the exact value does not end)");
+    } else if q.scale() >= 28 && !num_mul_is(q, b, a) {
+        notes.warn("result rounded to 28 decimal places");
     }
     Ok(q)
+}
+
+/// True when q * b gives back exactly a (no rounding happened).
+fn num_mul_is(q: Decimal, b: Decimal, a: Decimal) -> bool {
+    q.checked_mul(b).is_some_and(|p| p == a)
 }
 
 pub fn pow_int(base: Decimal, exp: i64, notes: &mut Notes) -> Result<Decimal> {

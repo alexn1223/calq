@@ -28,7 +28,10 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Evaluate a query (use - to read it from stdin).
-    Eval { query: String },
+    Eval {
+        #[arg(allow_hyphen_values = true)]
+        query: String,
+    },
     /// Print the language reference: a cheat sheet, or one topic
     /// (time, dates, workdays, money, units, syntax).
     Explain { topic: Option<String> },

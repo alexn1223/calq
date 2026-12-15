@@ -518,10 +518,28 @@ pub fn arith(op: BinOp, x: &Quantity, y: &Quantity, notes: &mut Notes) -> Result
                 num::div_exact(x.value, y.value, notes)?
             };
             let dims = x.dims.combine(&y.dims, sign as i8);
+            if dims.max_exponent() > 20 {
+                return Err(CalqError::new("unit exponent too large (at most 20)"));
+            }
             warn_decimal_data(x.display.as_ref(), y.display.as_ref(), &dims, notes);
             let dx = display_or_base(x);
             let dy = display_or_base(y);
-            let merged = merge_units(&dx, &dy, sign, &mut value, notes)?;
+            let mut merged = merge_units(&dx, &dy, sign, &mut value, notes)?;
+            // A plain number or pure money is shown without units, so leftover
+            // units of one dimension written differently (gal/l, mph/km*h) must
+            // be folded into the value: 55 UAH/l * 5 gal is 1040.99 UAH.
+            let canonical = if dims.is_none() {
+                Some(UnitExpr(vec![]))
+            } else {
+                dims.money_code()
+                    .map(|c| UnitExpr(vec![(c.to_string(), 1)]))
+            };
+            if let Some(c) = canonical {
+                if merged != c {
+                    value = rescale(value, &merged, &c, notes)?;
+                    merged = c;
+                }
+            }
             let display = if merged.0.is_empty() {
                 None
             } else {
@@ -546,6 +564,9 @@ pub fn arith(op: BinOp, x: &Quantity, y: &Quantity, notes: &mut Notes) -> Result
                 return Ok(Quantity::number(value));
             }
             let n = i8::try_from(e).map_err(|_| CalqError::new("exponent too large for a unit"))?;
+            if x.dims.pow(n).max_exponent() > 20 {
+                return Err(CalqError::new("unit exponent too large (at most 20)"));
+            }
             let display = x.display.clone().map(|d| {
                 UnitExpr(
                     d.0.into_iter()

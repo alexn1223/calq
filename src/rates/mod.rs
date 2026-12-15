@@ -62,6 +62,22 @@ fn today_kyiv() -> Date {
     jiff::Timestamp::now().to_zoned_datetime(kyiv).date()
 }
 
+/// A cached rate never changes again when it was published for the exact date asked,
+/// or when it was fetched after that date had ended (UTC). Anything else, including
+/// today and "latest", may still change and expires after an hour.
+pub fn is_permanent(published: Date, fetched: i64, date: Option<Date>, today: Date) -> bool {
+    let Some(d) = date else { return false };
+    if d >= today {
+        return false;
+    }
+    let day_over = d
+        .tomorrow()
+        .ok()
+        .and_then(|t| t.to_zoned_datetime(TimeZone::UTC).ok())
+        .map(|z| z.timestamp().as_second());
+    published == d || day_over.is_some_and(|end| fetched >= end)
+}
+
 fn on(date: Option<Date>) -> String {
     date.map(|d| format!(" on {d}")).unwrap_or_default()
 }
@@ -237,10 +253,15 @@ impl RateSource for HttpRates {
         );
         let cached = self.with_cache(|c| c.get(&key).cloned());
         if let Some(e) = &cached {
-            let permanent = date.is_some_and(|d| d < today);
-            if permanent || now_secs() - e.fetched < FRESH_SECS || self.offline {
-                if let Some(p) = Self::point(src, currency, date, e, false) {
+            if let Some(p) = Self::point(src, currency, date, e, false) {
+                if is_permanent(p.published, e.fetched, date, today)
+                    || now_secs() - e.fetched < FRESH_SECS
+                {
                     return Ok(p);
+                }
+                if self.offline {
+                    // Served only because we cannot refresh it: say so.
+                    return Ok(RatePoint { stale: true, ..p });
                 }
             }
         }

@@ -18,6 +18,8 @@ pub struct Evaluator<'a, 'r> {
     pub notes: Notes,
     /// Set by `on DATE` while the expression it applies to is evaluated.
     pub on_date: Option<Date>,
+    /// Whether a clock time actually took its day from `on_date`.
+    pub on_used: bool,
 }
 
 impl<'a, 'r> Evaluator<'a, 'r> {
@@ -27,6 +29,7 @@ impl<'a, 'r> Evaluator<'a, 'r> {
             vars: HashMap::new(),
             notes: Notes::default(),
             on_date: None,
+            on_used: false,
         }
     }
 
@@ -87,12 +90,13 @@ impl<'a, 'r> Evaluator<'a, 'r> {
             }
             Expr::Var(name) => self.var(name),
             Expr::Neg(inner) => {
+                // Flip the sign directly: -5 degC is a temperature, not 0 - 5 degC.
                 let v = self.eval(inner)?;
-                let zero = Value::Num(Quantity {
-                    value: Decimal::ZERO,
-                    ..self.as_quantity(&v)?.clone()
-                });
-                self.binop(BinOp::Sub, zero, v)
+                let q = self.as_quantity(&v)?;
+                Ok(Value::Num(Quantity {
+                    value: -q.value,
+                    ..q.clone()
+                }))
             }
             Expr::Bin(op, l, r) => {
                 // `A + X%` and `A - X%` scale A.
