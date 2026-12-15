@@ -1,14 +1,132 @@
-//! Built-in functions.
+//! Built-in functions. Arguments are evaluated here, so a function may also read a
+//! bare name (a region such as `UA`) as an argument.
 
-use crate::ast::Expr;
+use crate::ast::{BinOp, Expr};
 use crate::error::{CalqError, Result, did_you_mean};
 use crate::eval::Evaluator;
-use crate::value::Value;
+use crate::num;
+use crate::units;
+use crate::value::{Quantity, Value};
+use jiff::civil::{Date, Weekday};
 
-pub const NAMES: &[&str] = &[];
+pub const NAMES: &[&str] = &[
+    "weekday",
+    "days_in_month",
+    "round",
+    "abs",
+    "min",
+    "max",
+    "workdays",
+    "add_workdays",
+    "is_workday",
+    "holidays",
+];
 
-pub fn call(_ev: &mut Evaluator, name: &str, _args: &[Expr]) -> Result<Value> {
-    Err(CalqError::new(format!("unknown function '{name}'"))
-        .hint("call explain for the list of functions")
-        .suggest(did_you_mean(name, NAMES)))
+pub fn call(ev: &mut Evaluator, name: &str, args: &[Expr]) -> Result<Value> {
+    match name {
+        "weekday" => {
+            let d = one_date(ev, name, args)?;
+            Ok(Value::Text(weekday_name(d.weekday()).to_string()))
+        }
+        "days_in_month" => {
+            let d = one_date(ev, name, args)?;
+            Ok(Value::Num(Quantity::number(d.days_in_month().into())))
+        }
+        "round" => {
+            let (x, dp) = match args {
+                [x] => (ev.eval(x)?, 0),
+                [x, dp] => {
+                    let dpv = ev.eval(dp)?;
+                    let n = ev.plain_number(&dpv, "the number of decimals")?;
+                    let dp = num::to_int(n)
+                        .filter(|v| (0..=28).contains(v))
+                        .ok_or_else(|| {
+                            CalqError::new(
+                                "the number of decimals must be a whole number from 0 to 28",
+                            )
+                        })?;
+                    (ev.eval(x)?, dp as u32)
+                }
+                _ => return Err(arity(name, "round(x) or round(x, decimals)")),
+            };
+            let mut q = ev.as_quantity(&x)?.clone();
+            q.value = num::round(q.value, dp);
+            Ok(Value::Num(q))
+        }
+        "abs" => {
+            let [x] = args else {
+                return Err(arity(name, "abs(x)"));
+            };
+            let v = ev.eval(x)?;
+            let mut q = ev.as_quantity(&v)?.clone();
+            q.value = q.value.abs();
+            Ok(Value::Num(q))
+        }
+        "min" | "max" => {
+            if args.is_empty() {
+                return Err(arity(name, &format!("{name}(a, b, ...)")));
+            }
+            let mut best: Option<Quantity> = None;
+            for a in args {
+                let v = ev.eval(a)?;
+                let q = ev.as_quantity(&v)?.clone();
+                best = Some(match best {
+                    None => q,
+                    Some(b) => {
+                        // Compare in b's unit: b - q.
+                        let diff = units::arith(BinOp::Sub, &b, &q, &mut ev.notes)?;
+                        let take_q = if name == "max" {
+                            diff.value.is_sign_negative()
+                        } else {
+                            diff.value.is_sign_positive() && !diff.value.is_zero()
+                        };
+                        if take_q { q } else { b }
+                    }
+                });
+            }
+            Ok(Value::Num(best.expect("at least one argument")))
+        }
+        "workdays" | "add_workdays" | "is_workday" | "holidays" => {
+            crate::calendar::call(ev, name, args)
+        }
+        _ => Err(CalqError::new(format!("unknown function '{name}'"))
+            .hint("call explain for the list of functions")
+            .suggest(did_you_mean(name, NAMES))),
+    }
+}
+
+pub fn arity(name: &str, usage: &str) -> CalqError {
+    CalqError::new(format!("wrong number of arguments for {name}")).hint(format!("usage: {usage}"))
+}
+
+pub fn expect_date(ev: &Evaluator, v: Value, what: &str) -> Result<Date> {
+    match v {
+        Value::Date(d) => Ok(d),
+        Value::Zoned(z) => Ok(z.date()),
+        Value::Name(n) => Err(ev.unknown_name(&n)),
+        other => Err(CalqError::new(format!(
+            "{what} must be a date (YYYY-MM-DD), got {}",
+            crate::render::kind_of(&other)
+        ))),
+    }
+}
+
+fn one_date(ev: &mut Evaluator, name: &str, args: &[Expr]) -> Result<Date> {
+    let [x] = args else {
+        return Err(arity(name, &format!("{name}(YYYY-MM-DD)")));
+    };
+    let v = ev.eval(x)?;
+    expect_date(ev, v, "the argument")
+}
+
+pub fn weekday_name(w: Weekday) -> &'static str {
+    match w {
+        Weekday::Monday => "Monday",
+        Weekday::Tuesday => "Tuesday",
+        Weekday::Wednesday => "Wednesday",
+        Weekday::Thursday => "Thursday",
+        Weekday::Friday => "Friday",
+        Weekday::Saturday => "Saturday",
+        Weekday::Sunday => "Sunday",
+    }
 }

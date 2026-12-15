@@ -5,6 +5,7 @@
 
 pub mod answer;
 pub mod ast;
+pub mod calendar;
 pub mod error;
 pub mod eval;
 pub mod eval_time;

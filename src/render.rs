@@ -83,6 +83,13 @@ pub fn render(v: &Value, notes: &mut Notes) -> Result<Rendered> {
             let s = t.strftime("%H:%M").to_string();
             (s.clone(), s)
         }
+        Value::Interval { from, to } => {
+            let days = from.until(*to).map_err(|e| CalqError::new(e.to_string()))?;
+            let t = span(&days);
+            (t.clone(), format!("{t} (from {from} to {to})"))
+        }
+        Value::Text(t) => (t.clone(), t.clone()),
+        Value::Bool(b) => (b.to_string(), b.to_string()),
         Value::DateTime(dt) => (dt.to_string(), dt.strftime("%a %Y-%m-%d %H:%M").to_string()),
         _ => return Err(CalqError::new(format!("cannot show a {kind} yet"))),
     };

@@ -7,8 +7,9 @@ use crate::num;
 use crate::tz;
 use crate::units;
 use crate::value::{Dims, Quantity, Value};
+use jiff::civil::Date;
 use jiff::tz::TimeZone;
-use jiff::{SignedDuration, Span, ZonedDateTime};
+use jiff::{SignedDuration, Span, Unit, ZonedDateTime};
 use rust_decimal::Decimal;
 
 pub fn builtin_var(ev: &mut Evaluator, name: &str) -> Result<Value> {
@@ -120,6 +121,7 @@ fn convert(
         }
         Value::Time(t) => Err(no_zone_error(&t.strftime("%H:%M").to_string())),
         Value::DateTime(dt) => Err(no_zone_error(&dt.strftime("%Y-%m-%d %H:%M").to_string())),
+        Value::Interval { from, to } => interval_in(ev, from, to, target),
         Value::CalSpan(_) => Err(CalqError::new("months and years have no fixed length")
             .hint("use them on dates instead: 2026-01-31 + 1 month")),
         Value::Name(n) => Err(ev.unknown_name(&n)),
@@ -216,6 +218,18 @@ pub fn binop_other(ev: &mut Evaluator, op: BinOp, a: Value, b: Value) -> Result<
                 .map_err(|e| CalqError::new(e.to_string()))
         }
         (BinOp::Sub, Value::Zoned(x), Value::Zoned(y)) => seconds_quantity(x.duration_since(y)),
+        (BinOp::Add | BinOp::Sub, Value::Date(d), Value::CalSpan(sp)) => {
+            date_span(ev, *d, *sp, op == BinOp::Sub)
+        }
+        (BinOp::Add, Value::CalSpan(sp), Value::Date(d)) => date_span(ev, *d, *sp, false),
+        (BinOp::Add | BinOp::Sub, Value::Date(d), Value::Num(q)) => match time_step(ev, q)? {
+            Step::Calendar(sp) => date_span(ev, *d, sp, op == BinOp::Sub),
+            Step::Exact(_) => Err(CalqError::new(
+                "cannot add hours or minutes to a date without a time",
+            )
+            .hint("give it a time and zone: 2026-12-15 09:00 Kyiv + 3 h")),
+        },
+        (BinOp::Sub, Value::Date(x), Value::Date(y)) => Ok(Value::Interval { from: *y, to: *x }),
         (_, Value::Time(_) | Value::DateTime(_), _)
         | (_, _, Value::Time(_) | Value::DateTime(_)) => Err(no_zone_error("this time")
             .hint("give times a zone before doing arithmetic: 2026-03-28 22:00 Kyiv + 6 h")),
@@ -235,5 +249,53 @@ pub fn op_symbol(op: BinOp) -> &'static str {
         BinOp::Mul => "*",
         BinOp::Div => "/",
         BinOp::Pow => "^",
+    }
+}
+
+fn date_span(ev: &mut Evaluator, d: Date, sp: Span, sub: bool) -> Result<Value> {
+    let r = if sub {
+        d.checked_sub(sp)
+    } else {
+        d.checked_add(sp)
+    }
+    .map_err(|e| CalqError::new(e.to_string()))?;
+    if (sp.get_months() != 0 || sp.get_years() != 0) && r.day() != d.day() {
+        ev.notes.warn(format!(
+            "day clamped from {} to {}: {}-{:02} has {} days",
+            d.day(),
+            r.day(),
+            r.year(),
+            r.month(),
+            r.days_in_month()
+        ));
+    }
+    Ok(Value::Date(r))
+}
+
+fn interval_in(ev: &mut Evaluator, from: Date, to: Date, target: &Target) -> Result<Value> {
+    let unit = match target.raw.to_lowercase().as_str() {
+        "day" | "days" => Some(Unit::Day),
+        "week" | "weeks" => Some(Unit::Week),
+        "month" | "months" => Some(Unit::Month),
+        "year" | "years" => Some(Unit::Year),
+        _ => None,
+    };
+    match unit {
+        Some(u) => from
+            .until((u, to))
+            .map(Value::CalSpan)
+            .map_err(|e| CalqError::new(e.to_string())),
+        None => {
+            let days = from
+                .until(to)
+                .map_err(|e| CalqError::new(e.to_string()))?
+                .get_days();
+            let q = Quantity {
+                value: Decimal::from(days),
+                dims: Dims::base(2),
+                display: Some(UnitExpr(vec![("days".into(), 1)])),
+            };
+            units::convert_to(&q, &target.unit, &mut ev.notes).map(Value::Num)
+        }
     }
 }
