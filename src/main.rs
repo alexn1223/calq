@@ -34,6 +34,8 @@ enum Command {
     Explain { topic: Option<String> },
     /// Print data versions, holiday rules and the rate cache as JSON.
     Sources,
+    /// Run as an MCP server on stdin/stdout (for Claude Code, Codex, Claude Desktop).
+    Mcp,
 }
 
 fn main() -> ExitCode {
@@ -80,6 +82,19 @@ fn main() -> ExitCode {
             }
             Err(e) => print_answers(&[Answer::err(e)], cli.text),
         },
+        Command::Mcp => {
+            let server = calq::mcp::Server {
+                fixed_now: cli.now.as_ref().map(|_| now),
+                rates: &rates,
+            };
+            match server.serve(std::io::stdin().lock(), std::io::stdout().lock()) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("calq mcp: {e}");
+                    ExitCode::from(1)
+                }
+            }
+        }
         Command::Sources => {
             let report = calq::explain::sources_json(&rates);
             println!("{}", serde_json::to_string_pretty(&report).unwrap());

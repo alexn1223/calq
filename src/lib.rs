@@ -12,6 +12,7 @@ pub mod eval_time;
 pub mod explain;
 pub mod functions;
 pub mod lex;
+pub mod mcp;
 pub mod money;
 pub mod num;
 pub mod parse;
