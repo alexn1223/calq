@@ -161,3 +161,40 @@ fn malformed_line_gets_parse_error() {
     let v: Value = serde_json::from_str(String::from_utf8(out.stdout).unwrap().trim()).unwrap();
     assert_eq!(v["error"]["code"], -32700);
 }
+
+#[test]
+fn request_without_method_and_client_responses() {
+    let replies = session(&[
+        json!({"jsonrpc":"2.0","id":5}),
+        json!({"jsonrpc":"2.0","id":6,"result":{}}),
+        json!({"jsonrpc":"2.0","id":7,"method":"ping"}),
+    ]);
+    assert_eq!(by_id(&replies, 5)["error"]["code"], -32600);
+    // a response from the client gets no reply
+    assert!(replies.iter().all(|r| r["id"] != 6), "{replies:?}");
+    assert_eq!(by_id(&replies, 7)["result"], json!({}));
+}
+
+#[test]
+fn invalid_utf8_line_does_not_end_the_session() {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_calq"))
+        .args(["--offline", "mcp"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        let stdin = child.stdin.as_mut().unwrap();
+        stdin.write_all(b"\xff\xfe\n").unwrap();
+        writeln!(stdin, "{}", json!({"jsonrpc":"2.0","id":9,"method":"ping"})).unwrap();
+    }
+    drop(child.stdin.take());
+    let out = child.wait_with_output().unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    let replies: Vec<Value> = text
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(replies[0]["error"]["code"], -32700);
+    assert_eq!(by_id(&replies, 9)["result"], json!({}));
+}

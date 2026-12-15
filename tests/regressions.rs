@@ -176,3 +176,30 @@ fn i8_negative_temperatures() {
     );
     assert_eq!(value("-3 + 1"), "-2");
 }
+
+// Minors from the final review.
+#[test]
+fn m3_unit_defaults_are_stated() {
+    let a = ok("10 gal -> l");
+    assert!(joined(&a, "assumptions").contains("US gallon"), "{a}");
+    let b = ok("500 kB -> B");
+    assert!(joined(&b, "assumptions").contains("1000 bytes"), "{b}");
+}
+
+#[test]
+fn m4_percent_plus_percent_adds() {
+    assert_eq!(value("20% + 5%"), "0.25");
+    assert_eq!(value("1500 + 20%"), "1800");
+}
+
+#[test]
+fn m2_old_holiday_lists_are_flagged() {
+    let a = ok("holidays(UA_CAL, 2020)");
+    assert!(joined(&a, "assumptions").contains("earlier changes"), "{a}");
+}
+
+#[test]
+fn m8_now_assumption_does_not_claim_a_zone_after_conversion() {
+    let a = ok("now -> Tokyo");
+    assert!(!joined(&a, "assumptions").contains("shown in"), "{a}");
+}

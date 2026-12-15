@@ -38,6 +38,8 @@ jobs:
         run: |
           v=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
           [ "v$v" = "${GITHUB_REF_NAME}" ] || { echo "tag ${GITHUB_REF_NAME} != v$v"; exit 1; }
+      - name: Test (host)
+        run: cargo test --locked
       - name: Build
         run: cargo build --release --locked --target ${{ matrix.target }}
       - name: Package (unix)

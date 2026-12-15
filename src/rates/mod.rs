@@ -31,6 +31,8 @@ pub struct HttpRates {
     cache_path: PathBuf,
     offline: bool,
     cache: RefCell<Option<BTreeMap<String, Entry>>>,
+    /// Why the cache file could not be read, if it exists but is unreadable.
+    cache_error: RefCell<Option<String>>,
 }
 
 /// `$XDG_CACHE_HOME/calq/rates.json`, else `~/.cache/calq/rates.json`.
@@ -88,6 +90,7 @@ impl HttpRates {
             cache_path,
             offline,
             cache: RefCell::new(None),
+            cache_error: RefCell::new(None),
         }
     }
 
@@ -116,39 +119,59 @@ impl HttpRates {
         })
     }
 
-    fn with_cache<T>(&self, f: impl FnOnce(&mut BTreeMap<String, Entry>) -> T) -> T {
-        let mut slot = self.cache.borrow_mut();
-        let cache = slot.get_or_insert_with(|| {
-            std::fs::read_to_string(&self.cache_path)
-                .ok()
-                .and_then(|s| serde_json::from_str(&s).ok())
-                .unwrap_or_default()
-        });
-        f(cache)
+    /// Read the cache file; a missing file is an empty cache, an unreadable one is
+    /// reported through `cache_error` and treated as empty.
+    fn load(&self) -> BTreeMap<String, Entry> {
+        match std::fs::read_to_string(&self.cache_path) {
+            Err(_) => BTreeMap::new(),
+            Ok(s) => serde_json::from_str(&s).unwrap_or_else(|e| {
+                *self.cache_error.borrow_mut() = Some(format!("unreadable, ignored: {e}"));
+                BTreeMap::new()
+            }),
+        }
     }
 
+    pub fn cache_error(&self) -> Option<String> {
+        self.with_cache(|_| ());
+        self.cache_error.borrow().clone()
+    }
+
+    fn with_cache<T>(&self, f: impl FnOnce(&mut BTreeMap<String, Entry>) -> T) -> T {
+        let mut slot = self.cache.borrow_mut();
+        let cache = slot.get_or_insert_with(|| self.load());
+        f(cache)
+    }
     fn store(&self, key: String, published: Date, rate: Decimal) {
-        let snapshot = self.with_cache(|c| {
-            c.insert(
-                key,
-                Entry {
-                    rate: rate.to_string(),
-                    published: published.to_string(),
-                    fetched: now_secs(),
-                },
-            );
-            serde_json::to_string(c).ok()
-        });
+        let entry = Entry {
+            rate: rate.to_string(),
+            published: published.to_string(),
+            fetched: now_secs(),
+        };
+        // Merge with what is on disk now: another calq process may have written since
+        // we loaded, and its entries must survive our write.
+        let mut merged = self.load();
+        merged.insert(key, entry);
+        let json = serde_json::to_string(&merged).ok();
+        *self.cache.borrow_mut() = Some(merged);
         // A cache that cannot be written only costs a refetch next time.
-        if let (Some(json), Some(dir)) = (snapshot, self.cache_path.parent()) {
+        if let (Some(json), Some(dir)) = (json, self.cache_path.parent()) {
             let _ = std::fs::create_dir_all(dir);
-            let tmp = self.cache_path.with_extension("json.tmp");
-            if std::fs::write(&tmp, json).is_ok() {
-                let _ = std::fs::rename(&tmp, &self.cache_path);
+            let tmp = self
+                .cache_path
+                .with_extension(format!("json.{}.tmp", std::process::id()));
+            if std::fs::write(&tmp, json).is_ok()
+                && std::fs::rename(&tmp, &self.cache_path).is_err()
+            {
+                let _ = std::fs::remove_file(&tmp);
             }
         }
     }
 
+    /// Put a rate into the cache as if it had been fetched (tests and tools).
+    #[doc(hidden)]
+    pub fn store_entry(&self, key: &str, published: Date, rate: Decimal) {
+        self.store(key.to_string(), published, rate);
+    }
     fn point(
         src: Source,
         currency: &str,
@@ -233,15 +256,19 @@ enum FetchResult {
 impl RateSource for HttpRates {
     fn rate(&self, src: Source, currency: &str, date: Option<Date>) -> Result<RatePoint> {
         let today = today_utc();
-        // The NBU sets tomorrow's rate in the afternoon; nothing exists past that.
+        // The NBU sets tomorrow's rate in the afternoon (Kyiv); nothing exists past that.
+        let local_today = match src {
+            Source::Nbu => today_kyiv(),
+            Source::Ecb => today,
+        };
         if let Some(d) = date {
-            if d > today.tomorrow().unwrap_or(today) {
+            if d > local_today.tomorrow().unwrap_or(local_today) {
                 return Err(CalqError::new(format!(
                     "no {} rate for {currency} on {d}: that date is in the future",
                     src.name()
                 ))
                 .hint(format!(
-                    "latest available date: {today} (drop '@ date' to use the latest rate)"
+                    "latest available date: {local_today} (drop '@ date' to use the latest rate)"
                 )));
             }
         }

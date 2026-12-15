@@ -179,6 +179,7 @@ pub fn normalize_currencies(u: &UnitExpr, notes: &mut Notes) -> UnitExpr {
     UnitExpr(
         u.0.iter()
             .map(|(n, e)| {
+                note_ambiguous(n, notes);
                 let up = n.to_ascii_uppercase();
                 if *n != up && lookup(n).is_none() && is_currency(&up) {
                     notes.assume(format!("read '{n}' as the currency code {up}"));
@@ -189,6 +190,17 @@ pub fn normalize_currencies(u: &UnitExpr, notes: &mut Notes) -> UnitExpr {
             })
             .collect(),
     )
+}
+
+/// States the reading of unit names that mean different things in different places.
+fn note_ambiguous(n: &str, notes: &mut Notes) {
+    match n {
+        "gal" | "gallon" | "gallons" => {
+            notes.assume("gal is the US gallon (3.785411784 l); the imperial gallon is 4.54609 l")
+        }
+        "kB" | "KB" => notes.assume("kB is 1000 bytes; for 1024 bytes use KiB"),
+        _ => {}
+    }
 }
 
 pub fn all_names() -> Vec<&'static str> {

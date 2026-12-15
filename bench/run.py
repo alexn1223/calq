@@ -13,6 +13,7 @@ no skills, the same short system prompt):
 """
 
 import argparse
+import atexit
 import concurrent.futures as cf
 import datetime as dt
 import json
@@ -258,7 +259,10 @@ def main():
     calq = Path(args.calq)
     if "c" in conds and not calq.exists():
         sys.exit(f"build calq first: cargo build --release (missing {calq})")
-    mcp_config = Path(tempfile.gettempdir()) / "calq-bench-mcp.json"
+    fd, name = tempfile.mkstemp(prefix="calq-bench-mcp-", suffix=".json")
+    os.close(fd)
+    mcp_config = Path(name)
+    atexit.register(mcp_config.unlink, missing_ok=True)
     mcp_config.write_text(json.dumps({"mcpServers": {"calq": {"command": str(calq), "args": ["mcp"]}}}))
 
     jobs = [(t, c, r) for r in range(1, args.runs + 1) for c in conds for t in tasks]

@@ -119,7 +119,16 @@ impl Server<'_> {
     /// The reply to one message, or `None` for a notification.
     pub fn handle(&self, msg: &Value) -> Option<Value> {
         let id = msg.get("id")?.clone();
-        let method = msg["method"].as_str().unwrap_or("");
+        let Some(method) = msg.get("method").and_then(Value::as_str) else {
+            // A client's reply to a server request needs no answer.
+            if msg.get("result").is_some() || msg.get("error").is_some() {
+                return None;
+            }
+            return Some(json!({
+                "jsonrpc": "2.0", "id": id,
+                "error": {"code": -32600, "message": "invalid request: 'method' must be a string"}
+            }));
+        };
         let result = match method {
             "initialize" => {
                 let asked = msg["params"]["protocolVersion"].as_str().unwrap_or("");
@@ -148,12 +157,21 @@ impl Server<'_> {
     }
 
     pub fn serve(&self, input: impl BufRead, mut output: impl Write) -> io::Result<()> {
-        for line in input.lines() {
-            let line = line?;
+        for bytes in input.split(b'\n') {
+            let bytes = bytes?;
+            let Ok(line) = std::str::from_utf8(&bytes) else {
+                let r = json!({
+                    "jsonrpc": "2.0", "id": null,
+                    "error": {"code": -32700, "message": "parse error: the line is not valid UTF-8"}
+                });
+                writeln!(output, "{r}")?;
+                output.flush()?;
+                continue;
+            };
             if line.trim().is_empty() {
                 continue;
             }
-            let reply = match serde_json::from_str::<Value>(&line) {
+            let reply = match serde_json::from_str::<Value>(line) {
                 Ok(msg) if msg.is_object() => self.handle(&msg),
                 Ok(_) => Some(json!({
                     "jsonrpc": "2.0", "id": null,

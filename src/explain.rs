@@ -70,7 +70,7 @@ to the month end otherwise, with a warning. Subtracting dates gives an interval.
   2026-03-31 - 2026-01-31 in months           → 2 months
   weekday(2026-12-25)                         → Friday
   days_in_month(2028-02-01)                   → 29
-  today + 90 days                             → 2027-03-15
+  2026-12-15 + 90 days                        → 2027-03-15
 'today' and 'now' use the system time zone, stated as an assumption.";
 
 const WORKDAYS: &str = "\
@@ -189,7 +189,8 @@ pub fn sources_json(rates: &HttpRates) -> serde_json::Value {
             "cache_path": rates.cache_path().display().to_string(),
             "cached_entries": entries,
             "newest": newest.iter().map(|(k, d)| (k.to_string(), json!(d.to_string()))).collect::<serde_json::Map<_, _>>(),
-            "offline": rates.offline()
+            "offline": rates.offline(),
+            "cache_error": rates.cache_error()
         }
     })
 }

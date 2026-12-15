@@ -100,7 +100,10 @@ impl<'a, 'r> Evaluator<'a, 'r> {
             }
             Expr::Bin(op, l, r) => {
                 // `A + X%` and `A - X%` scale A.
-                if let (BinOp::Add | BinOp::Sub, Expr::Percent(p)) = (op, r.as_ref()) {
+                // `20% + 5%` is plain addition of two fractions.
+                if let (BinOp::Add | BinOp::Sub, Expr::Percent(p), false) =
+                    (op, r.as_ref(), matches!(l.as_ref(), Expr::Percent(_)))
+                {
                     let a = self.eval(l)?;
                     let pv = self.eval(p)?;
                     let pct = self.plain_number(&pv, "a percentage")?;

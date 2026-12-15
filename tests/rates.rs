@@ -126,3 +126,33 @@ fn offline_latest_from_cache_is_stale() {
     let p = r.rate(Source::Nbu, "USD", None).unwrap();
     assert!(p.stale, "{p:?}");
 }
+
+#[test]
+fn two_processes_sharing_a_cache_keep_each_others_entries() {
+    let path = temp_cache("shared");
+    let a = HttpRates::new(path.clone(), true);
+    let b = HttpRates::new(path.clone(), true);
+    // b loads the (empty) cache first, then a writes, then b writes
+    let _ = b.cache_stats();
+    a.store_entry(
+        "nbu:USD:2026-03-01",
+        date(2026, 3, 1),
+        Decimal::from_str("41.5").unwrap(),
+    );
+    b.store_entry(
+        "nbu:EUR:2026-03-01",
+        date(2026, 3, 1),
+        Decimal::from_str("48").unwrap(),
+    );
+    let c = HttpRates::new(path, true);
+    assert_eq!(c.cache_stats().0, 2);
+}
+
+#[test]
+fn unreadable_cache_is_reported() {
+    let path = temp_cache("corrupt");
+    std::fs::write(&path, "{not json").unwrap();
+    let r = HttpRates::new(path, true);
+    let s = calq::explain::sources_json(&r);
+    assert!(s["rates"]["cache_error"].is_string(), "{s}");
+}

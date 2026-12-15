@@ -22,7 +22,7 @@ pub fn builtin_var(ev: &mut Evaluator, name: &str) -> Result<Value> {
         "now" => {
             let z = ev.ctx.now.to_zoned_datetime(ev.ctx.local_zone.clone());
             ev.notes.assume(format!(
-                "now shown in the system time zone {}",
+                "now is the current instant; the system time zone is {}",
                 ev.ctx.local_zone_name
             ));
             Ok(Value::Zoned(z))

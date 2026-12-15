@@ -266,6 +266,9 @@ pub fn call(ev: &mut Evaluator, name: &str, args: &[Expr]) -> Result<Value> {
                 .ok()
                 .filter(|y| (1900..=2099).contains(y))
                 .ok_or_else(|| CalqError::new("year must be 1900-2099"))?;
+            if matches!(region, Region::Ua | Region::UaCal) && year < 2024 {
+                ev.notes.assume("the current article 73 list is applied; earlier changes to the list are not modelled");
+            }
             let applies = match &region {
                 Region::UaCal => true,
                 Region::Ua => !article73(year).iter().all(|(d, _)| martial_law(*d)),
