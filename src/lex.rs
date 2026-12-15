@@ -116,6 +116,51 @@ fn make_time(h: i64, m: i64, s: i64) -> Result<Time> {
     })
 }
 
+/// `100$`, `$100`, `€50`, `500 ₴`: point to the ISO code, with the amount if one is next to it.
+fn currency_symbol_hint(c: &[char], i: usize) -> Option<String> {
+    let (code, note) = match c[i] {
+        '$' => (
+            "USD",
+            " ($ also means CAD, AUD and others; use the code you mean)",
+        ),
+        '€' => ("EUR", ""),
+        '£' => ("GBP", ""),
+        '₴' => ("UAH", ""),
+        '₹' => ("INR", ""),
+        '₸' => ("KZT", ""),
+        '¥' => ("JPY", " (¥ also means CNY)"),
+        '₽' => ("RUB", ""),
+        _ => return None,
+    };
+    let is_num = |x: &char| x.is_ascii_digit() || *x == '.';
+    let mut a = i;
+    while a > 0 && c[a - 1] == ' ' {
+        a -= 1;
+    }
+    let mut s = a;
+    while s > 0 && is_num(&c[s - 1]) {
+        s -= 1;
+    }
+    let mut amount: String = c[s..a].iter().collect();
+    if amount.is_empty() {
+        let mut e = i + 1;
+        while e < c.len() && c[e] == ' ' {
+            e += 1;
+        }
+        let start = e;
+        while e < c.len() && is_num(&c[e]) {
+            e += 1;
+        }
+        amount = c[start..e].iter().collect();
+    }
+    if amount.is_empty() {
+        amount = "100".into();
+    }
+    Some(format!(
+        "write the ISO code after the number: {amount} {code}{note}"
+    ))
+}
+
 fn number_format_error(raw: &str) -> CalqError {
     let suggestion = if raw.contains('.') {
         raw.replace(',', "")
@@ -248,9 +293,30 @@ pub fn lex(src: &str) -> Result<Vec<Token>> {
                 let raw: String = c[start..k].iter().collect();
                 return Err(number_format_error(&raw));
             }
+            // Scientific notation, written without spaces: 1e6, 2.5E-3 (still exact).
+            let mut sci = false;
+            if matches!(c.get(i), Some('e') | Some('E')) {
+                let k = if matches!(c.get(i + 1), Some('+') | Some('-')) {
+                    i + 2
+                } else {
+                    i + 1
+                };
+                if c.get(k).is_some_and(|x| x.is_ascii_digit()) {
+                    i = k;
+                    while i < c.len() && c[i].is_ascii_digit() {
+                        i += 1;
+                    }
+                    sci = true;
+                }
+            }
             let raw: String = c[start..i].iter().collect();
             let clean = raw.replace('_', "");
-            let d = Decimal::from_str_exact(&clean).map_err(|_| {
+            let parsed = if sci {
+                Decimal::from_scientific(&clean).map(|d| d.normalize())
+            } else {
+                Decimal::from_str_exact(&clean)
+            };
+            let d = parsed.map_err(|_| {
                 CalqError::new(format!("number '{raw}' is out of range"))
                     .hint("calq keeps up to 28 significant digits")
             })?;
@@ -303,6 +369,12 @@ pub fn lex(src: &str) -> Result<Vec<Token>> {
             (_, '=') => (Tok::Eq, 1),
             (_, '@') => (Tok::At, 1),
             _ => {
+                if let Some(hint) = currency_symbol_hint(&c, i) {
+                    return Err(
+                        CalqError::new(format!("currency symbols are not used ('{ch}')"))
+                            .hint(hint),
+                    );
+                }
                 return Err(CalqError::new(format!("unexpected character '{ch}'"))
                     .hint("operators are + - * / ^ % -> .. @; call explain for the syntax"));
             }

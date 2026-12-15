@@ -215,6 +215,13 @@ fn resolve(name: &str) -> Result<Resolved> {
         return Err(CalqError::new(format!("'{name}' has no fixed length"))
             .hint("months and years only work on dates: 2026-01-31 + 1 month; for an average use days"));
     }
+    let low = name.to_lowercase();
+    if low.starts_with("workday") || low.starts_with("businessday") || low == "bd" {
+        return Err(CalqError::new(format!(
+            "'{name}' is not a unit: working days depend on the calendar"
+        ))
+        .hint("use add_workdays(UA, 2026-12-15, 5) or workdays(UA, 2026-12-01..2026-12-31)"));
+    }
     Err(CalqError::new(format!("unknown unit '{name}'"))
         .hint("call explain units for the list")
         .suggest(did_you_mean(name, &all_names())))

@@ -79,3 +79,19 @@ fn failing_line_does_not_sink_batch() {
     assert!(v[1]["error"].as_str().unwrap().contains("foo"));
     assert_eq!(v[2]["value"], "4");
 }
+
+#[test]
+fn scientific_notation_is_exact() {
+    assert_eq!(value("1e6 * 2"), "2000000");
+    assert_eq!(value("2.5E-3 * 4"), "0.01");
+}
+
+#[test]
+fn currency_symbols_point_to_iso_codes() {
+    let a = err("100$ -> UAH");
+    assert!(a["hint"].as_str().unwrap().contains("100 USD"), "{a}");
+    let b = err("€50 -> USD");
+    assert!(b["hint"].as_str().unwrap().contains("EUR"), "{b}");
+    let c = err("500 ₴ -> USD");
+    assert!(c["hint"].as_str().unwrap().contains("UAH"), "{c}");
+}

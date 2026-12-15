@@ -63,3 +63,9 @@ fn before_2024_says_list_changes_are_not_modelled() {
     let a = ok("is_workday(UA_CAL, 2021-01-07)");
     assert!(joined(&a, "assumptions").contains("not modelled"), "{a}");
 }
+
+#[test]
+fn workdays_as_a_unit_points_to_add_workdays() {
+    let a = err("2026-12-15 + 5 workdays");
+    assert!(a["hint"].as_str().unwrap().contains("add_workdays("), "{a}");
+}
