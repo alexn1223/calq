@@ -127,3 +127,12 @@ fn ecb_cannot_price_uah() {
     assert!(a["error"].as_str().unwrap().contains("UAH"), "{a}");
     assert!(a["hint"].as_str().unwrap().contains("NBU"), "{a}");
 }
+
+#[test]
+fn dividing_by_a_rate_does_not_warn_about_rounding() {
+    // 12.50 / 43.2081 does not terminate, so the division itself rounds.
+    let r = FixedRates::empty().with(Source::Nbu, "USD", date(2026, 3, 1), d("43.2081"));
+    let a = run_with("12.50 UAH/kg -> USD/kg @ 2026-03-01", &r).remove(0);
+    assert_eq!(a["ok"], true, "{a}");
+    assert_eq!(a["warnings"].as_array().unwrap().len(), 0, "{a}");
+}

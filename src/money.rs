@@ -286,7 +286,8 @@ fn exchange(
         let out = if multiply {
             num::mul(v, p.per_unit)?
         } else {
-            num::div_exact(v, p.per_unit, notes)?
+            // A rate has 4-6 significant digits, so a 28-digit rounding note is noise here.
+            num::div_exact(v, p.per_unit, &mut Notes::default())?
         };
         notes.trace(format!(
             "{} {} {} {} = {} {} ({} {})",
