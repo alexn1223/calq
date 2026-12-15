@@ -105,3 +105,43 @@ fn unknown_zone_suggests() {
     let a = err("10:00 Kyyv -> UTC");
     assert!(joined(&a, "suggestions").contains("Kyiv"), "{a}");
 }
+
+#[test]
+fn multi_word_city_names() {
+    let a = ok("18:30 Kyiv -> New York on 2026-03-29");
+    assert!(
+        a["value"]
+            .as_str()
+            .unwrap()
+            .starts_with("2026-03-29T11:30:00-04:00"),
+        "{a}"
+    );
+    let b = ok("09:00 Los Angeles -> Hong Kong on 2026-07-01");
+    assert!(
+        b["value"]
+            .as_str()
+            .unwrap()
+            .starts_with("2026-07-02T00:00:00+08:00"),
+        "{b}"
+    );
+    let c = ok("2026-07-01 09:00 new york -> kuala lumpur");
+    assert!(
+        c["value"]
+            .as_str()
+            .unwrap()
+            .starts_with("2026-07-01T21:00:00+08:00"),
+        "{c}"
+    );
+}
+
+#[test]
+fn zoned_difference_uses_hours_when_whole() {
+    assert_eq!(
+        value("2026-03-30 09:00 Kyiv - 2026-03-29 09:00 London"),
+        "22 h"
+    );
+    assert_eq!(
+        value("2026-03-29 10:30 Kyiv - 2026-03-29 09:00 Kyiv"),
+        "90 min"
+    );
+}

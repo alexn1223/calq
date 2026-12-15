@@ -101,7 +101,23 @@ pub static ALIASES: &[(&str, &str)] = &[
     ("lima", "America/Lima"),
     ("sao_paulo", "America/Sao_Paulo"),
     ("buenos_aires", "America/Argentina/Buenos_Aires"),
+    ("kuala_lumpur", "Asia/Kuala_Lumpur"),
+    ("new_delhi", "Asia/Kolkata"),
+    ("cape_town", "Africa/Johannesburg"),
+    ("ho_chi_minh", "Asia/Ho_Chi_Minh"),
+    ("abu_dhabi", "Asia/Dubai"),
+    ("las_vegas", "America/Los_Angeles"),
+    ("salt_lake_city", "America/Denver"),
+    ("rio_de_janeiro", "America/Sao_Paulo"),
+    ("st_petersburg", "Europe/Moscow"),
+    ("tel_aviv_yafo", "Asia/Jerusalem"),
 ];
+
+/// True when `words` joined by `_` is a known city alias (`new york` -> `new_york`).
+pub fn is_alias(words: &[&str]) -> bool {
+    let key = words.join("_").to_lowercase();
+    ALIASES.iter().any(|(a, _)| *a == key)
+}
 
 /// Abbreviations that name several zones or flip with daylight saving time.
 static ABBREVIATIONS: &[(&str, &[&str], &str)] = &[
@@ -192,7 +208,7 @@ fn title(alias: &str) -> String {
 }
 
 pub fn resolve(name: &str) -> Result<Zone> {
-    let key = name.to_lowercase();
+    let key = name.to_lowercase().replace(' ', "_");
     if let Some((_, iana)) = ALIASES.iter().find(|(a, _)| *a == key) {
         let tz = TimeZone::get(iana).map_err(|e| CalqError::new(e.to_string()))?;
         return Ok(Zone {

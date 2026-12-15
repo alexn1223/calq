@@ -9,6 +9,7 @@ pub mod calendar;
 pub mod error;
 pub mod eval;
 pub mod eval_time;
+pub mod explain;
 pub mod functions;
 pub mod lex;
 pub mod money;

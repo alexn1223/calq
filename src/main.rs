@@ -29,6 +29,11 @@ struct Cli {
 enum Command {
     /// Evaluate a query (use - to read it from stdin).
     Eval { query: String },
+    /// Print the language reference: a cheat sheet, or one topic
+    /// (time, dates, workdays, money, units, syntax).
+    Explain { topic: Option<String> },
+    /// Print data versions, holiday rules and the rate cache as JSON.
+    Sources,
 }
 
 fn main() -> ExitCode {
@@ -67,6 +72,18 @@ fn main() -> ExitCode {
             };
             let answers = calq::eval_query(&query, &ctx);
             print_answers(&answers, cli.text)
+        }
+        Command::Explain { topic } => match calq::explain::text(topic.as_deref()) {
+            Ok(doc) => {
+                println!("{doc}");
+                ExitCode::SUCCESS
+            }
+            Err(e) => print_answers(&[Answer::err(e)], cli.text),
+        },
+        Command::Sources => {
+            let report = calq::explain::sources_json(&rates);
+            println!("{}", serde_json::to_string_pretty(&report).unwrap());
+            ExitCode::SUCCESS
         }
     }
 }

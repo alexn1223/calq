@@ -33,3 +33,31 @@ fn batch_prints_array_and_error_exit_code() {
     assert_eq!(v.as_array().unwrap().len(), 2);
     assert_eq!(code, 1);
 }
+
+#[test]
+fn explain_prints_reference_and_topics() {
+    let (out, code) = calq(&["explain"]);
+    assert_eq!(code, 0);
+    assert!(out.contains("workdays(UA"), "{out}");
+    let (out, code) = calq(&["explain", "money"]);
+    assert_eq!(code, 0);
+    assert!(out.contains("via ecb"), "{out}");
+}
+
+#[test]
+fn explain_unknown_topic_is_json_error() {
+    let (out, code) = calq(&["explain", "tim"]);
+    assert_eq!(code, 1);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["ok"], false);
+    assert_eq!(v["suggestions"][0], "time");
+}
+
+#[test]
+fn sources_prints_json_report() {
+    let (out, code) = calq(&["sources"]);
+    assert_eq!(code, 0);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert!(v["tzdb"]["version"].as_str().unwrap().starts_with("20"));
+    assert_eq!(v["rates"]["offline"], true);
+}

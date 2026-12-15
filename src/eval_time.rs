@@ -12,6 +12,11 @@ use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Span, Unit, ZonedDateTime};
 use rust_decimal::Decimal;
 
+fn tz_source(ev: &mut Evaluator) {
+    ev.notes
+        .source(format!("tzdb {} (embedded)", jiff_tzdb::VERSION));
+}
+
 pub fn builtin_var(ev: &mut Evaluator, name: &str) -> Result<Value> {
     match name {
         "now" => {
@@ -57,10 +62,12 @@ pub fn eval_other(ev: &mut Evaluator, e: &Expr) -> Result<Value> {
             match (zone, dt, time) {
                 (Some(zname), Some(dt), _) => {
                     let zone = tz::resolve(zname)?;
+                    tz_source(ev);
                     tz::localize(dt, &zone).map(Value::Zoned)
                 }
                 (Some(zname), None, Some(t)) => {
                     let zone = tz::resolve(zname)?;
+                    tz_source(ev);
                     let today = ev.ctx.now.to_zoned_datetime(zone.tz.clone()).date();
                     ev.notes.assume(format!(
                         "date taken as today in {} ({today}); add 'on YYYY-MM-DD' for another day",
@@ -138,6 +145,7 @@ fn convert(
         }
         Value::Zoned(z) => {
             let zone = tz::resolve(&target.raw)?;
+            tz_source(ev);
             let out = z.with_time_zone(zone.tz.clone());
             ev.notes
                 .trace(format!("{} = {}", tz::describe(&z), tz::describe(&out)));
@@ -202,13 +210,21 @@ pub fn time_step(ev: &mut Evaluator, q: &Quantity) -> Result<Step> {
     Ok(Step::Exact(SignedDuration::new(whole, nanos as i32)))
 }
 
-fn seconds_quantity(d: SignedDuration) -> Result<Value> {
+/// A duration as a quantity in the largest unit that keeps it whole: h, min or s.
+fn duration_quantity(d: SignedDuration) -> Result<Value> {
     let secs =
         Decimal::from(d.as_secs()) + Decimal::from(d.subsec_nanos()) / Decimal::from(1_000_000_000);
+    let (value, unit) = if d.subsec_nanos() == 0 && d.as_secs() % 3600 == 0 {
+        (Decimal::from(d.as_secs() / 3600), "h")
+    } else if d.subsec_nanos() == 0 && d.as_secs() % 60 == 0 {
+        (Decimal::from(d.as_secs() / 60), "min")
+    } else {
+        (secs, "s")
+    };
     Ok(Value::Num(Quantity {
-        value: secs,
+        value,
         dims: Dims::base(2),
-        display: Some(UnitExpr(vec![("s".into(), 1)])),
+        display: Some(UnitExpr(vec![(unit.into(), 1)])),
     }))
 }
 
@@ -241,7 +257,7 @@ pub fn binop_other(ev: &mut Evaluator, op: BinOp, a: Value, b: Value) -> Result<
             r.map(Value::Zoned)
                 .map_err(|e| CalqError::new(e.to_string()))
         }
-        (BinOp::Sub, Value::Zoned(x), Value::Zoned(y)) => seconds_quantity(x.duration_since(y)),
+        (BinOp::Sub, Value::Zoned(x), Value::Zoned(y)) => duration_quantity(x.duration_since(y)),
         (BinOp::Add | BinOp::Sub, Value::Date(d), Value::CalSpan(sp)) => {
             date_span(ev, *d, *sp, op == BinOp::Sub)
         }

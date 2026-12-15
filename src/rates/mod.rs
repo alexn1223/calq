@@ -79,13 +79,23 @@ impl HttpRates {
         &self.cache_path
     }
 
-    /// Number of cached rates and the newest publication date among them.
-    pub fn cache_stats(&self) -> (usize, Option<Date>) {
+    pub fn offline(&self) -> bool {
+        self.offline
+    }
+
+    /// Number of cached rates and the newest publication date per source ("NBU", "ECB").
+    pub fn cache_stats(&self) -> (usize, BTreeMap<&'static str, Date>) {
         self.with_cache(|c| {
-            let newest = c
-                .values()
-                .filter_map(|e| e.published.parse::<Date>().ok())
-                .max();
+            let mut newest: BTreeMap<&'static str, Date> = BTreeMap::new();
+            for (k, e) in c.iter() {
+                let src = if k.starts_with("nbu:") { "NBU" } else { "ECB" };
+                if let Ok(d) = e.published.parse::<Date>() {
+                    let slot = newest.entry(src).or_insert(d);
+                    if d > *slot {
+                        *slot = d;
+                    }
+                }
+            }
             (c.len(), newest)
         })
     }

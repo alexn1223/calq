@@ -128,6 +128,13 @@ impl Parser {
     }
 
     fn target(&mut self) -> Result<Target> {
+        if let Some((name, n)) = self.multiword_city() {
+            self.i += n;
+            return Ok(Target {
+                raw: name.clone(),
+                unit: UnitExpr(vec![(name, 1)]),
+            });
+        }
         let mut raw = String::new();
         let mut unit = Vec::new();
         let mut sign = 1;
@@ -306,7 +313,29 @@ impl Parser {
         Ok(Some(UnitExpr(parts)))
     }
 
+    /// A city name of two or three words (`New York`, `Rio de Janeiro`) at the cursor:
+    /// the longest run of identifiers that is a known alias, joined with spaces.
+    fn multiword_city(&self) -> Option<(String, usize)> {
+        let mut words = Vec::new();
+        for k in 0..3 {
+            match self.peek_at(k) {
+                Some(Token {
+                    tok: Tok::Ident(w), ..
+                }) => words.push(w.clone()),
+                _ => break,
+            }
+        }
+        (2..=words.len()).rev().find_map(|n| {
+            let ws: Vec<&str> = words[..n].iter().map(String::as_str).collect();
+            crate::tz::is_alias(&ws).then(|| (ws.join(" "), n))
+        })
+    }
+
     fn zone_name(&mut self) -> Option<String> {
+        if let Some((name, n)) = self.multiword_city() {
+            self.i += n;
+            return Some(name);
+        }
         let Some(Tok::Ident(first)) = self.peek().cloned() else {
             return None;
         };
