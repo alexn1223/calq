@@ -1,8 +1,10 @@
 //! Values to the answer's `value`, `text` and `type`.
 
+use crate::answer::Notes;
 use crate::error::{CalqError, Result};
 use crate::num;
-use crate::value::Value;
+use crate::units;
+use crate::value::{Quantity, Value};
 
 pub struct Rendered {
     pub value: String,
@@ -29,14 +31,50 @@ pub fn kind_of(v: &Value) -> &'static str {
     }
 }
 
-pub fn render(v: &Value) -> Result<Rendered> {
-    let kind = kind_of(v);
-    match v {
-        Value::Num(q) if q.dims.is_none() => Ok(Rendered {
-            value: num::fmt(q.value),
-            text: num::fmt_short(q.value, 10),
-            kind,
-        }),
-        _ => Err(CalqError::new(format!("cannot show a {kind} yet"))),
+fn quantity(q: &Quantity, notes: &mut Notes) -> Result<(String, String)> {
+    if q.dims.is_none() {
+        return Ok((num::fmt(q.value), num::fmt_short(q.value, 10)));
     }
+    let display = q
+        .display
+        .clone()
+        .unwrap_or_else(|| units::base_display(&q.dims));
+    let v = units::value_in(q, &display, notes)?;
+    let unit = units::unit_string(&display);
+    let text = match q.dims.money_code() {
+        Some(code) => format!("{} {code}", num::fmt_grouped(v, units::minor_digits(code))),
+        None => format!("{} {unit}", num::fmt_short(v, 2)),
+    };
+    Ok((format!("{} {unit}", num::fmt(v)), text))
+}
+
+fn span(s: &jiff::Span) -> String {
+    let mut parts = Vec::new();
+    let mut push = |n: i64, one: &str, many: &str| {
+        if n != 0 {
+            parts.push(format!("{n} {}", if n.abs() == 1 { one } else { many }));
+        }
+    };
+    push(i64::from(s.get_years()), "year", "years");
+    push(i64::from(s.get_months()), "month", "months");
+    push(i64::from(s.get_weeks()), "week", "weeks");
+    push(i64::from(s.get_days()), "day", "days");
+    if parts.is_empty() {
+        "0 days".into()
+    } else {
+        parts.join(" ")
+    }
+}
+
+pub fn render(v: &Value, notes: &mut Notes) -> Result<Rendered> {
+    let kind = kind_of(v);
+    let (value, text) = match v {
+        Value::Num(q) => quantity(q, notes)?,
+        Value::CalSpan(s) => {
+            let t = span(s);
+            (t.clone(), t)
+        }
+        _ => return Err(CalqError::new(format!("cannot show a {kind} yet"))),
+    };
+    Ok(Rendered { value, text, kind })
 }

@@ -65,7 +65,14 @@ impl<'a, 'r> Evaluator<'a, 'r> {
     pub fn eval(&mut self, e: &Expr) -> Result<Value> {
         match e {
             Expr::Num(n, None) => Ok(Value::Num(Quantity::number(*n))),
-            Expr::Num(n, Some(u)) => crate::units::quantity(*n, u).map(Value::Num),
+            Expr::Num(n, Some(u)) => {
+                if let [(name, 1)] = u.0.as_slice() {
+                    if crate::units::CALENDAR_UNITS.contains(&name.as_str()) {
+                        return calendar_span(*n, name);
+                    }
+                }
+                crate::units::quantity(*n, u).map(Value::Num)
+            }
             Expr::Juxt(parts) => {
                 let mut acc: Option<Value> = None;
                 for p in parts {
@@ -170,7 +177,7 @@ impl<'a, 'r> Evaluator<'a, 'r> {
 
     /// A compact rendering for trace lines.
     pub fn short(&self, v: &Value) -> String {
-        crate::render::render(v)
+        crate::render::render(v, &mut Notes::default())
             .map(|r| r.value)
             .unwrap_or_else(|_| "?".into())
     }
@@ -184,4 +191,19 @@ impl<'a, 'r> Evaluator<'a, 'r> {
             _ => crate::eval_time::binop_other(self, op, a, b),
         }
     }
+}
+
+fn calendar_span(n: Decimal, unit: &str) -> Result<Value> {
+    let count = num::to_int(n)
+        .and_then(|i| i32::try_from(i).ok())
+        .ok_or_else(|| {
+            CalqError::new(format!("{unit} must be a whole number")).hint("use days for fractions")
+        })?;
+    let span = if unit.starts_with("month") {
+        jiff::Span::new().try_months(count)
+    } else {
+        jiff::Span::new().try_years(count)
+    };
+    span.map(Value::CalSpan)
+        .map_err(|e| CalqError::new(e.to_string()))
 }

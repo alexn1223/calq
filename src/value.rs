@@ -90,7 +90,7 @@ impl Dims {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Quantity {
-    /// In base units (m, kg, s, K, byte; currencies as themselves).
+    /// In the units of `display` (base units when `display` is None).
     pub value: Decimal,
     pub dims: Dims,
     /// How to show it, if known.

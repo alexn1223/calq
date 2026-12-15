@@ -37,7 +37,7 @@ pub fn eval_query(query: &str, ctx: &Ctx) -> Vec<Answer> {
             ev.on_date = None;
             let result = stmt
                 .and_then(|s| ev.eval_stmt(&s))
-                .and_then(|v| render::render(&v));
+                .and_then(|v| render::render(&v, &mut ev.notes));
             let notes = std::mem::take(&mut ev.notes);
             match result {
                 Ok(r) => Answer::ok(r.value, r.text, r.kind, notes),
