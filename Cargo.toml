@@ -1,6 +1,6 @@
 [package]
 name = "calq"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.85"
 description = "Exact real-world calculator for AI agents: time zones, dates, working days, money on a date, deposits and loans, units. CLI + MCP."
