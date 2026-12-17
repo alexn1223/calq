@@ -16,6 +16,7 @@ pub enum Kw {
     Via,
     Per,
     Let,
+    By,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -377,6 +378,10 @@ pub fn lex(src: &str) -> Result<Vec<Token>> {
             while i < c.len() && (c[i].is_alphanumeric() || c[i] == '_') {
                 i += 1;
             }
+            // Primes mark derivatives: y', y''.
+            while i < c.len() && c[i] == '\'' {
+                i += 1;
+            }
             let word: String = c[start..i].iter().collect();
             let tok = match word.as_str() {
                 "in" => Tok::Kw(Kw::In),
@@ -386,6 +391,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>> {
                 "via" => Tok::Kw(Kw::Via),
                 "per" => Tok::Kw(Kw::Per),
                 "let" => Tok::Kw(Kw::Let),
+                "by" => Tok::Kw(Kw::By),
                 _ => Tok::Ident(word),
             };
             push(&mut out, tok, &mut space);

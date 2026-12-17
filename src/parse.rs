@@ -220,6 +220,10 @@ impl Parser {
         let a = self.additive()?;
         if self.eat(&Tok::DotDot) {
             let b = self.additive()?;
+            if self.eat(&Tok::Kw(Kw::By)) {
+                let step = self.additive()?;
+                return Ok(Expr::Steps(Box::new(a), Box::new(b), Box::new(step)));
+            }
             return Ok(Expr::Range(Box::new(a), Box::new(b)));
         }
         Ok(a)
@@ -460,7 +464,13 @@ impl Parser {
                     let mut args = Vec::new();
                     if !self.eat(&Tok::RParen) {
                         loop {
-                            args.push(self.expr()?);
+                            let arg = self.expr()?;
+                            if self.eat(&Tok::Eq) {
+                                let rhs = self.expr()?;
+                                args.push(Expr::Equation(Box::new(arg), Box::new(rhs)));
+                            } else {
+                                args.push(arg);
+                            }
                             if self.eat(&Tok::Comma) {
                                 continue;
                             }

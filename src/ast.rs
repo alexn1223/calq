@@ -44,6 +44,10 @@ pub enum Expr {
     Neg(Box<Expr>),
     Bin(BinOp, Box<Expr>, Box<Expr>),
     Percent(Box<Expr>),
+    /// `lhs = rhs` inside the arguments of solve, ode and check.
+    Equation(Box<Expr>, Box<Expr>),
+    /// `a..b by step`: evenly spaced points, for ODE tables.
+    Steps(Box<Expr>, Box<Expr>, Box<Expr>),
     /// Postfix factorial: `5!`.
     Fact(Box<Expr>),
     PercentOf(Box<Expr>, Box<Expr>),

@@ -165,6 +165,16 @@ impl<'a, 'r> Evaluator<'a, 'r> {
                 self.binop(BinOp::Mul, Value::Num(Quantity::number(frac)), base)
             }
             Expr::Call(name, args) => crate::functions::call(self, name, args),
+            Expr::Equation(..) => Err(CalqError::new(
+                "an equation only makes sense inside solve, ode or check",
+            )
+            .hint(
+                "solve(x^2 = 2, x); ode(y' = -2*y, y(0) = 1, y(3)); check(y = e^(-2*x), y' = -2*y)",
+            )),
+            Expr::Steps(..) => Err(CalqError::new(
+                "a stepped range only makes sense as an ODE target",
+            )
+            .hint("ode(y' = -2*y, y(0) = 1, y(0..3 by 0.5))")),
             Expr::Fact(inner) => {
                 crate::functions::call(self, "factorial", std::slice::from_ref(inner.as_ref()))
             }
