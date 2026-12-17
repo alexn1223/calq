@@ -6,6 +6,7 @@
 pub mod answer;
 pub mod approx;
 pub mod ast;
+pub mod calculus;
 pub mod calendar;
 pub mod error;
 pub mod eval;

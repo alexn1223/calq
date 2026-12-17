@@ -100,6 +100,7 @@ pub fn call(ev: &mut Evaluator, name: &str, args: &[Expr]) -> Result<Value> {
         }
         n if crate::finance::NAMES.contains(&n) => crate::finance::call(ev, name, args),
         n if crate::math::NAMES.contains(&n) => crate::math::call(ev, name, args),
+        n if crate::calculus::NAMES.contains(&n) => crate::calculus::call(ev, name, args),
         _ => Err(CalqError::new(format!("unknown function '{name}'"))
             .hint("call explain for the list of functions")
             .suggest(did_you_mean(name, &all_names()))),
@@ -110,6 +111,7 @@ pub fn call(ev: &mut Evaluator, name: &str, args: &[Expr]) -> Result<Value> {
 pub fn all_names() -> Vec<&'static str> {
     let mut v = NAMES.to_vec();
     v.extend_from_slice(crate::math::NAMES);
+    v.extend_from_slice(crate::calculus::NAMES);
     v
 }
 

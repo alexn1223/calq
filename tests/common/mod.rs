@@ -56,3 +56,44 @@ pub fn joined(a: &Value, field: &str) -> String {
         })
         .unwrap_or_default()
 }
+
+/// The estimated error from the "approximate ... ±x" assumption.
+pub fn reported_err(a: &Value) -> f64 {
+    let s = joined(a, "assumptions");
+    let i = s.find('±').expect("an approximate result states its error");
+    s[i + '±'.len_utf8()..]
+        .split([' ', '|', ')'])
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap()
+}
+
+/// An approximate answer within its stated error of the truth (plus display rounding).
+pub fn check_num(q: &str, truth: f64) {
+    let a = ok(q);
+    let v: f64 = a["value"].as_str().unwrap().parse().unwrap();
+    let err = reported_err(&a);
+    let tol = 2.0 * err + half_last_digit(a["value"].as_str().unwrap()) + 1e-300;
+    assert!(
+        (v - truth).abs() <= tol,
+        "{q}: got {v} ±{err}, truth {truth}, off by {}",
+        (v - truth).abs()
+    );
+}
+
+pub fn list_len(q: &str) -> usize {
+    let a = ok(q);
+    assert_eq!(a["type"], "list", "{a}");
+    a["value"].as_str().unwrap().split(", ").count()
+}
+
+/// Half a unit in the last digit shown: the display rounds to the digits the error supports.
+pub fn half_last_digit(s: &str) -> f64 {
+    let (mant, exp) = match s.split_once('e') {
+        Some((m, e)) => (m, e.parse::<i32>().unwrap()),
+        None => (s, 0),
+    };
+    let decimals = mant.split_once('.').map_or(0, |(_, f)| f.len()) as i32;
+    0.5 * 10f64.powi(exp - decimals)
+}
