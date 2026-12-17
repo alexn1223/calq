@@ -35,7 +35,7 @@ calq gives the model a tiny language for exactly these questions. Every answer s
 
 ## Benchmark
 
-60 questions, 3 runs each, asked to Claude Sonnet 5.5 through `claude -p` with a clean context. Every answer is checked against an independent computation ([bench/](bench/)).
+60 real-world questions, 3 runs each, asked to Claude Sonnet 5.5 through `claude -p` with a clean context. Every answer is checked against an independent computation ([bench/](bench/)).
 
 | | no tools | Python + network | calq |
 |---|---|---|---|
@@ -53,6 +53,17 @@ What this shows:
 - On questions the model already knows, calq costs one extra tool call (about +1k tokens). That's the price of an answer that comes with a trace and a source.
 
 Full results: [bench/results/summary-2026-12-15.md](bench/results/summary-2026-12-15.md).
+
+**Science (16 more tasks, 2026-12-17):** function values to many digits, integrals, a root, four ODE values and two solution checks, same setup.
+
+| | no tools | Python | calq |
+|---|---|---|---|
+| accuracy | 98% | 100% | **100%** |
+| median tokens | 1.8k | 6.4k | **4.5k** |
+| median time | 8.6 s | 6.0 s | **4.8 s** |
+| total cost, 48 runs | $0.71 | $0.33 | $0.43 |
+
+The model alone is already good at this: its one miss was a nonlinear pendulum, off in the fourth digit, with no sign of doubt. Here calq doesn't win on accuracy. It's faster than writing Python, and every number comes with its error bound. Full results: [bench/results/summary-2026-12-17.md](bench/results/summary-2026-12-17.md).
 
 
 ## Install
