@@ -20,6 +20,12 @@ pub const NAMES: &[&str] = &[
     "add_workdays",
     "is_workday",
     "holidays",
+    "interest",
+    "compound",
+    "after_tax",
+    "annuity",
+    "diff_payment",
+    "flat_payment",
 ];
 
 pub fn call(ev: &mut Evaluator, name: &str, args: &[Expr]) -> Result<Value> {
@@ -89,6 +95,7 @@ pub fn call(ev: &mut Evaluator, name: &str, args: &[Expr]) -> Result<Value> {
         "workdays" | "add_workdays" | "is_workday" | "holidays" => {
             crate::calendar::call(ev, name, args)
         }
+        n if crate::finance::NAMES.contains(&n) => crate::finance::call(ev, name, args),
         _ => Err(CalqError::new(format!("unknown function '{name}'"))
             .hint("call explain for the list of functions")
             .suggest(did_you_mean(name, NAMES))),

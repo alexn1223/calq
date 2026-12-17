@@ -10,6 +10,7 @@ pub mod error;
 pub mod eval;
 pub mod eval_time;
 pub mod explain;
+pub mod finance;
 pub mod functions;
 pub mod lex;
 pub mod mcp;

@@ -8,7 +8,9 @@ use crate::error::{CalqError, Result, did_you_mean};
 use crate::rates::HttpRates;
 use serde_json::json;
 
-pub const TOPICS: &[&str] = &["time", "dates", "workdays", "money", "units", "syntax"];
+pub const TOPICS: &[&str] = &[
+    "time", "dates", "workdays", "money", "finance", "units", "syntax",
+];
 
 const CHEAT_SHEET: &str = "\
 calq: exact real-world answers for agents. One query per line (or separate with ;).
@@ -31,6 +33,9 @@ Money (official rates: NBU for UAH pairs, ECB otherwise; @ date, via nbu|ecb):
   100 USD -> UAH @ 2026-03-01                 → 4,320.81 UAH
   100 EUR -> PLN @ 2026-03-01 via ecb         → 422.43 PLN
   12.50 UAH/kg -> USD/kg @ 2026-03-01         → 0.29 USD/kg
+Deposits and loans (rates with %, terms with a unit; conventions stated):
+  interest(5000 EUR, 4%, 180 days)            → 98.63 EUR
+  annuity(100000 USD, 12%, 12)                → 8,884.88 USD
 Units (exact decimals, data rates, temperatures):
   150 km / 2 h -> mph                         → 46.6 mph
   1.5 GB / 20 Mbps -> min                     → 10 min
@@ -40,7 +45,7 @@ Numbers:
   let rate = 43.2081; 100 * rate              → 4320.81
 Rules: no thousands separators (1234.5, not 1,234.5); write the zone after a time and
 'on YYYY-MM-DD' for the day. Errors come with a hint and suggestions.
-More: explain time | dates | workdays | money | units | syntax";
+More: explain time | dates | workdays | money | finance | units | syntax";
 
 const TIME: &str = "\
 Time zones
@@ -108,6 +113,33 @@ or no network the cache is used and an older rate comes with a warning.
   5 kg * 12.50 UAH/kg                         → 62.50 UAH
 Different currencies are not added directly: write (5 EUR -> USD) + 100 USD.";
 
+const FINANCE: &str = "\
+Deposits and loans
+Rates take %: 4.5% (a plain 4.5 is refused as ambiguous; 0.045 is accepted).
+No country's taxes or bank's rates are built in: pass them, or keep them with let.
+Amounts keep their currency. Terms: N days, N months, N years, or a date range a..b.
+Each answer states its convention as an assumption; nothing is rounded until shown.
+interest(amount, rate, term[, basis]): simple interest, no capitalisation.
+Days count as days/365 (basis 360, 365 or 366 as a 4th argument), months as
+months/12, a..b as actual/actual: days in each calendar year over 365 or 366, last day out.
+compound(amount, rate, term, n): interest added n times a year; returns the interest.
+after_tax(amount, tax1, tax2, ...): taxes on the same base add up (15% + 5% = 20%).
+annuity(amount, annual_rate, months): equal monthly payment.
+diff_payment(amount, annual_rate, months, k): k-th payment, principal in equal parts.
+flat_payment(amount, monthly_commission, months): amount/months + amount × commission.
+Overpayment: payment × months − amount (exact, before rounding).
+  interest(5000 EUR, 4%, 180 days)            → 98.63 EUR
+  interest(10000 USD, 7%, 2027-12-01..2028-12-01) → 700.16 USD
+  interest(36000 USD, 10%, 90 days, 360)      → 900.00 USD
+  compound(10000 USD, 12%, 12 months, 12)     → 1,268.25 USD
+  let tax = 20%; after_tax(interest(5000 EUR, 4%, 180 days), tax) → 78.90 EUR
+  after_tax(interest(5000 EUR, 4%, 180 days), 15%, 5%) → 78.90 EUR
+  annuity(100000 USD, 12%, 12)                → 8,884.88 USD
+  annuity(100000 USD, 12%, 12) * 12 - 100000 USD → 6,618.55 USD
+  diff_payment(120000 USD, 12%, 12, 1)        → 11,200.00 USD
+  flat_payment(3000 EUR, 2.5%, 12)            → 325.00 EUR
+  flat_payment(1000 EUR, 1%, 3) * 3 - 1000 EUR → 30.00 EUR";
+
 const UNITS: &str = "\
 Units
 Exact decimal arithmetic. A unit follows its number: 5 kg, 9.8 m/s^2, 12.50 UAH/kg.
@@ -134,6 +166,7 @@ Conversion: expr -> target (or 'in', 'to'). Money takes '@ date' and 'via nbu|ec
 times take 'on date'. Quantities written side by side add up: 2h 30min.
 Numbers use a dot for decimals and no thousands separators.
 Functions: weekday days_in_month round abs min max workdays add_workdays is_workday holidays
+interest compound after_tax annuity diff_payment flat_payment
 Errors: {ok:false, error, hint, suggestions}; suggestions hold close names to retry with.
   2 + 2 * 3                                   → 8
   20% of 1500                                 → 300
@@ -152,6 +185,7 @@ pub fn text(topic: Option<&str>) -> Result<String> {
             "dates" | "date" => DATES,
             "workdays" | "holidays" => WORKDAYS,
             "money" | "currency" | "rates" => MONEY,
+            "finance" | "deposit" | "deposits" | "loan" | "loans" | "interest" => FINANCE,
             "units" | "unit" => UNITS,
             "syntax" => SYNTAX,
             other => {

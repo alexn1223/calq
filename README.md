@@ -1,6 +1,6 @@
 # calq
 
-**An exact calculator for AI agents: time zones, dates, working days, money on a date, units.**
+**An exact calculator for AI agents: time zones, dates, working days, money on a date, deposits and loans, units.**
 Agents send it a one-line query instead of guessing or writing Python, and get back an exact answer with its steps, assumptions and sources.
 It's a single 4 MB binary that works as a CLI and as an MCP server, with no runtime to install.
 
@@ -117,7 +117,7 @@ Several lines in one query give several answers. A failing line doesn't stop the
 
 ## The language
 
-`calq explain` prints the cheat sheet below, and `calq explain <topic>` covers time, dates, workdays, money, units and syntax. Every example line is evaluated by the test suite, so the reference can't drift from the engine.
+`calq explain` prints the cheat sheet below, and `calq explain <topic>` covers time, dates, workdays, money, finance, units and syntax. Every example line is evaluated by the test suite, so the reference can't drift from the engine.
 
 ```text
 Time zones (cities, IANA names, UTC; a time without a zone is an error):
@@ -137,6 +137,9 @@ Money (official rates: NBU for UAH pairs, ECB otherwise; @ date, via nbu|ecb):
   100 USD -> UAH @ 2026-03-01                 → 4,320.81 UAH
   100 EUR -> PLN @ 2026-03-01 via ecb         → 422.43 PLN
   12.50 UAH/kg -> USD/kg @ 2026-03-01         → 0.29 USD/kg
+Deposits and loans (rates with %, terms with a unit; conventions stated):
+  interest(5000 EUR, 4%, 180 days)            → 98.63 EUR
+  annuity(100000 USD, 12%, 12)                → 8,884.88 USD
 Units (exact decimals, data rates, temperatures):
   150 km / 2 h -> mph                         → 46.6 mph
   1.5 GB / 20 Mbps -> min                     → 10 min
@@ -144,6 +147,70 @@ Units (exact decimals, data rates, temperatures):
 Numbers:
   1500 + 20%                                  → 1800
   let rate = 43.2081; 100 * rate              → 4320.81
+```
+
+## Deposits and loans
+
+`calq explain finance` gives the full reference. Six functions cover the common cases:
+
+| Function | What it returns |
+|---|---|
+| `interest(amount, rate, term[, basis])` | simple interest, no capitalisation |
+| `compound(amount, rate, term, n)` | interest when it is added to the deposit `n` times a year |
+| `after_tax(amount, tax1, tax2, ...)` | the amount after taxes charged on the same base (rates add up) |
+| `annuity(amount, annual_rate, months)` | equal monthly loan payment |
+| `diff_payment(amount, annual_rate, months, k)` | the k-th payment when the principal is repaid in equal parts |
+| `flat_payment(amount, monthly_fee, months)` | `amount / months + amount × fee`: instalment plans and consumer loans with a monthly fee on the original amount |
+
+Conventions:
+
+- Rates are written with `%`. A plain `4.5` is refused as ambiguous, and `0.045` is read as 4.5%.
+- The term is `N days`, `N months`, `N years`, or a date range `a..b`. Days count as days/365 by default. Months count as months/12. A date range uses actual/actual: the days in each calendar year over 365 or 366, with the last day excluded.
+- Amounts keep their currency. Nothing is rounded until the result is shown, so an overpayment computed as `payment × months − amount` is exact.
+- Every answer states its convention in `assumptions`, and the steps in `trace`.
+
+### Your own values
+
+calq has no country's taxes, bank rates or product rules built in. You pass them as arguments, so the same functions work for any bank or country.
+
+Name your values once with `let` and reuse them on the following lines of the same query:
+
+```console
+$ calq -t eval "let tax = 20%; let rate = 4%; after_tax(interest(5000 EUR, rate, 180 days), tax)"
+0.2
+0.04
+78.90 EUR
+```
+
+Several taxes on the same interest are passed separately. calq adds them up instead of applying them one after another:
+
+```console
+$ calq -t eval "after_tax(interest(5000 EUR, 4%, 180 days), 15%, 5%)"
+78.90 EUR
+```
+
+A different day-count basis goes in as the fourth argument of `interest`, either 360, 365 or 366:
+
+```console
+$ calq -t eval "interest(36000 USD, 10%, 90 days, 360)"
+900.00 USD
+```
+
+Loan overpayment and the total repaid:
+
+```console
+$ calq -t eval "flat_payment(3000 EUR, 2.5%, 12) * 12 - 3000 EUR"
+900.00 EUR
+$ calq -t eval "annuity(100000 USD, 12%, 12) * 12"
+106,618.55 USD
+```
+
+calq does not store values between calls. To make an agent use your numbers, put them in its instructions, for example:
+
+```text
+Deposit income is taxed at 15% + 5% of the interest: after_tax(interest(...), 15%, 5%).
+Our instalment plan charges 2.5% a month on the original amount: flat_payment(amount, 2.5%, months).
+Take rates only from our documents; if a rate is a range, compute both ends.
 ```
 
 ## Principles
@@ -159,6 +226,7 @@ Numbers:
 - **Time zones:** the IANA tz database is built into the binary. `calq sources` shows its version.
 - **Ukrainian working days:** `UA` follows the law in force. Since 2022-02-24, martial law (Law 2136-IX, art. 6) suspends the public holidays of Labour Code art. 73 and the weekend-transfer rule, so only Saturdays and Sundays are days off. The holiday data was last checked on **2026-12-15**. Dates after that carry a warning that martial law is assumed to continue. `UA_CAL` applies the peacetime calendar. Any other ISO country code means weekends only, and calq says so.
 - **Exchange rates:** pairs with UAH use the official [NBU](https://bank.gov.ua) rate. Other pairs use [ECB](https://data-api.ecb.europa.eu) reference rates when the ECB publishes both currencies, and a cross through UAH otherwise. Rates for past dates are cached forever in `~/.cache/calq/rates.json` (or `$XDG_CACHE_HOME`). With `--offline` or no network, cached rates are used, and an older rate comes with a warning.
+- **Deposits and loans:** the functions follow textbook formulas. A real product can differ: day counts, payment dates, fees, early repayment. The result is an estimate, so check the product's contract for exact terms.
 - calq is not legal or financial advice. It shows its sources so that you can check them.
 
 ## Development

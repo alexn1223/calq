@@ -20,7 +20,7 @@ fn tools() -> Value {
         {
             "name": "eval",
             "title": "Calculate",
-            "description": "Compute exactly: time zones, dates, working days, money on a date, units. \
+            "description": "Compute exactly: time zones, dates, working days, money on a date, deposits and loans, units. \
     One expression per line. Returns JSON with value, text, trace, assumptions, warnings. \
     Examples: `18:30 Kyiv -> UTC on 2026-03-29`; `2026-01-31 + 1 month`; \
     `workdays(UA, 2026-12-20..2027-01-10)`; `100 USD -> UAH @ 2026-03-01`; `5 kg * 12.50 UAH/kg`. \
@@ -37,7 +37,7 @@ fn tools() -> Value {
         {
             "name": "explain",
             "title": "Syntax reference",
-            "description": "Syntax reference with tested examples. Topics: time, dates, workdays, money, units, syntax.",
+            "description": "Syntax reference with tested examples. Topics: time, dates, workdays, money, finance, units, syntax.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
