@@ -36,6 +36,13 @@ pub fn kind_of(v: &Value) -> &'static str {
 }
 
 fn quantity(q: &Quantity, notes: &mut Notes) -> Result<(String, String)> {
+    if let Some(u) = q.display.as_ref().filter(|u| crate::math::is_angle(u)) {
+        let unit = units::unit_string(u);
+        return Ok((
+            format!("{} {unit}", num::fmt(q.value)),
+            format!("{} {unit}", num::fmt_short(q.value, 10)),
+        ));
+    }
     if q.dims.is_none() {
         return Ok((num::fmt(q.value), num::fmt_short(q.value, 10)));
     }

@@ -37,6 +37,10 @@ impl<'a, 'r> Evaluator<'a, 'r> {
     pub fn eval_stmt(&mut self, stmt: &Stmt) -> Result<Value> {
         match stmt {
             Stmt::Let(name, e) => {
+                if crate::math::CONSTANTS.contains(&name.as_str()) {
+                    return Err(CalqError::new(format!("'{name}' is a built-in constant"))
+                        .hint("pick another name for your variable"));
+                }
                 let v = self.eval(e)?;
                 self.check_known(&v)?;
                 self.vars.insert(name.clone(), v.clone());
@@ -53,7 +57,8 @@ impl<'a, 'r> Evaluator<'a, 'r> {
     pub fn unknown_name(&self, name: &str) -> CalqError {
         let mut candidates: Vec<&str> = self.vars.keys().map(String::as_str).collect();
         candidates.extend_from_slice(BUILTIN_NAMES);
-        candidates.extend(crate::functions::NAMES.iter().copied());
+        candidates.extend(crate::functions::all_names());
+        candidates.extend_from_slice(crate::math::CONSTANTS);
         CalqError::new(format!("unknown name '{name}'"))
             .hint("not a variable, unit, zone or function; define it with: let name = value")
             .suggest(did_you_mean(name, &candidates))
@@ -160,6 +165,9 @@ impl<'a, 'r> Evaluator<'a, 'r> {
                 self.binop(BinOp::Mul, Value::Num(Quantity::number(frac)), base)
             }
             Expr::Call(name, args) => crate::functions::call(self, name, args),
+            Expr::Fact(inner) => {
+                crate::functions::call(self, "factorial", std::slice::from_ref(inner.as_ref()))
+            }
             _ => crate::eval_time::eval_other(self, e),
         }
     }
@@ -191,6 +199,21 @@ impl<'a, 'r> Evaluator<'a, 'r> {
                 Ok((a.v, a.err))
             }
         }
+    }
+
+    /// An exact quantity; an approximate one is converted when it fits (for rounding).
+    pub fn exact_quantity(&self, v: &Value) -> Result<Quantity> {
+        if let Value::Approx(a) = v {
+            let (x, _, unit) = approx::in_display(a)?;
+            let d = approx::to_decimal(x)
+                .ok_or_else(|| CalqError::new("the number is out of calq's exact range"))?;
+            return Ok(Quantity {
+                value: d,
+                dims: a.dims.clone(),
+                display: (!unit.0.is_empty()).then_some(unit),
+            });
+        }
+        Ok(self.as_quantity(v)?.clone())
     }
 
     /// Any numeric value as an approximate one.

@@ -62,6 +62,14 @@ pub static UNITS: &[UnitDef] = &[
     u(&["ft", "foot", "feet"], "ft", L, "0.3048"),
     u(&["inch", "inches"], "inch", L, "0.0254"),
     u(&["nmi"], "nmi", L, "1852"),
+    // angles: dimensionless, kept only for display and for trig
+    u(&["rad", "radian", "radians"], "rad", [0, 0, 0, 0, 0], "1"),
+    u(
+        &["deg", "degree", "degrees", "°"],
+        "deg",
+        [0, 0, 0, 0, 0],
+        "0.0174532925199432957692369077",
+    ),
     // mass
     u(&["kg", "kilogram", "kilograms"], "kg", M, "1"),
     u(&["g", "gram", "grams"], "g", M, "0.001"),

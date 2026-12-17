@@ -276,6 +276,9 @@ impl Parser {
 
     fn postfix(&mut self) -> Result<Expr> {
         let mut e = self.primary()?;
+        while self.eat(&Tok::Bang) {
+            e = Expr::Fact(Box::new(e));
+        }
         if self.eat(&Tok::Percent) {
             e = Expr::Percent(Box::new(e));
             if self.eat(&Tok::Kw(Kw::Of)) {

@@ -55,7 +55,7 @@ pub fn call(ev: &mut Evaluator, name: &str, args: &[Expr]) -> Result<Value> {
                 }
                 _ => return Err(arity(name, "round(x) or round(x, decimals)")),
             };
-            let mut q = ev.as_quantity(&x)?.clone();
+            let mut q = ev.exact_quantity(&x)?;
             q.value = num::round(q.value, dp);
             Ok(Value::Num(q))
         }
@@ -64,6 +64,9 @@ pub fn call(ev: &mut Evaluator, name: &str, args: &[Expr]) -> Result<Value> {
                 return Err(arity(name, "abs(x)"));
             };
             let v = ev.eval(x)?;
+            if let Value::Approx(a) = v {
+                return Ok(Value::Approx(crate::approx::Approx { v: a.v.abs(), ..a }));
+            }
             let mut q = ev.as_quantity(&v)?.clone();
             q.value = q.value.abs();
             Ok(Value::Num(q))
@@ -96,10 +99,18 @@ pub fn call(ev: &mut Evaluator, name: &str, args: &[Expr]) -> Result<Value> {
             crate::calendar::call(ev, name, args)
         }
         n if crate::finance::NAMES.contains(&n) => crate::finance::call(ev, name, args),
+        n if crate::math::NAMES.contains(&n) => crate::math::call(ev, name, args),
         _ => Err(CalqError::new(format!("unknown function '{name}'"))
             .hint("call explain for the list of functions")
-            .suggest(did_you_mean(name, NAMES))),
+            .suggest(did_you_mean(name, &all_names()))),
     }
+}
+
+/// Every function name, for suggestions.
+pub fn all_names() -> Vec<&'static str> {
+    let mut v = NAMES.to_vec();
+    v.extend_from_slice(crate::math::NAMES);
+    v
 }
 
 pub fn arity(name: &str, usage: &str) -> CalqError {

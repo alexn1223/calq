@@ -35,7 +35,7 @@ pub fn builtin_var(ev: &mut Evaluator, name: &str) -> Result<Value> {
             ));
             Ok(Value::Date(z.date()))
         }
-        _ => Ok(Value::Name(name.to_string())),
+        _ => Ok(crate::math::constant(name).unwrap_or_else(|| Value::Name(name.to_string()))),
     }
 }
 

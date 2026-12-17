@@ -35,6 +35,7 @@ pub enum Tok {
     Slash,
     Caret,
     Percent,
+    Bang,
     LParen,
     RParen,
     Comma,
@@ -66,6 +67,7 @@ impl Tok {
             Tok::Slash => "/".into(),
             Tok::Caret => "^".into(),
             Tok::Percent => "%".into(),
+            Tok::Bang => "!".into(),
             Tok::LParen => "(".into(),
             Tok::RParen => ")".into(),
             Tok::Comma => ",".into(),
@@ -401,6 +403,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>> {
             (_, '/') | (_, '÷') => (Tok::Slash, 1),
             (_, '^') => (Tok::Caret, 1),
             (_, '%') => (Tok::Percent, 1),
+            (_, '!') => (Tok::Bang, 1),
             (_, '(') => {
                 depth += 1;
                 (Tok::LParen, 1)

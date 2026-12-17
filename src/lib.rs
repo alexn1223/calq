@@ -14,6 +14,7 @@ pub mod explain;
 pub mod finance;
 pub mod functions;
 pub mod lex;
+pub mod math;
 pub mod mcp;
 pub mod money;
 pub mod num;

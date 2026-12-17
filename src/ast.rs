@@ -44,6 +44,8 @@ pub enum Expr {
     Neg(Box<Expr>),
     Bin(BinOp, Box<Expr>, Box<Expr>),
     Percent(Box<Expr>),
+    /// Postfix factorial: `5!`.
+    Fact(Box<Expr>),
     PercentOf(Box<Expr>, Box<Expr>),
     Range(Box<Expr>, Box<Expr>),
     Convert {
