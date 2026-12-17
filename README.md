@@ -63,7 +63,7 @@ Full results: [bench/results/summary-2026-12-15.md](bench/results/summary-2026-1
 | median time | 8.6 s | 6.0 s | **4.8 s** |
 | total cost, 48 runs | $0.71 | $0.33 | $0.43 |
 
-The model alone is already good at this: its one miss was a nonlinear pendulum, off in the fourth digit, with no sign of doubt. Here calq doesn't win on accuracy. It's faster than writing Python, and every number comes with its error bound. Full results: [bench/results/summary-2026-12-17.md](bench/results/summary-2026-12-17.md).
+The model alone is already good at this: its one miss was a nonlinear pendulum, off in the fourth digit (it did hedge). Here calq doesn't win on accuracy. It's faster than writing Python, and every number comes with its error bound. Full results: [bench/results/summary-2026-12-17.md](bench/results/summary-2026-12-17.md).
 
 
 ## Install
