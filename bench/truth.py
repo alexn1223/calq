@@ -7,9 +7,11 @@ answer against these functions.
 
 import calendar
 import json
+import math
 import urllib.request
 from datetime import date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
+from fractions import Fraction
 from functools import lru_cache
 from zoneinfo import ZoneInfo
 
@@ -127,6 +129,52 @@ def money(amount, cur_from, cur_to, d):
     return fmt_num(out, 2)
 
 
+# --- science helpers ------------------------------------------------------
+
+
+def sine_integral(x):
+    """Si(x) from its Taylor series, summed exactly in fractions."""
+    x = Fraction(x)
+    total, n, fact = Fraction(0), 0, 1
+    while True:
+        term = Fraction((-1) ** n) * x ** (2 * n + 1) / ((2 * n + 1) * fact)
+        total += term
+        if abs(term) < Fraction(1, 10**30):
+            return Decimal(total.numerator) / Decimal(total.denominator)
+        n += 1
+        fact *= (2 * n) * (2 * n + 1)
+
+
+def bisect(f, lo, hi):
+    for _ in range(200):
+        mid = (lo + hi) / 2
+        if (f(lo) < 0) == (f(mid) < 0):
+            lo = mid
+        else:
+            hi = mid
+    return (lo + hi) / 2
+
+
+def damped(t):
+    """y'' + 0.5y' + 4y = 0, y(0) = 1, y'(0) = 0, in closed form."""
+    w = math.sqrt(4 - 0.25**2)
+    return math.exp(-0.25 * t) * (math.cos(w * t) + 0.25 / w * math.sin(w * t))
+
+
+def pendulum(t_end, steps=200_000):
+    """theta'' = -sin(theta), theta(0) = 1, theta'(0) = 0: classic RK4, fixed step."""
+    h = t_end / steps
+    th, om = 1.0, 0.0
+    for _ in range(steps):
+        k1 = (om, -math.sin(th))
+        k2 = (om + h / 2 * k1[1], -math.sin(th + h / 2 * k1[0]))
+        k3 = (om + h / 2 * k2[1], -math.sin(th + h / 2 * k2[0]))
+        k4 = (om + h * k3[1], -math.sin(th + h * k3[0]))
+        th += h / 6 * (k1[0] + 2 * k2[0] + 2 * k3[0] + k4[0])
+        om += h / 6 * (k1[1] + 2 * k2[1] + 2 * k3[1] + k4[1])
+    return th
+
+
 # --- Tasks ---------------------------------------------------------------
 
 D = Decimal
@@ -205,4 +253,22 @@ TRUTH = {
     "units-06": lambda: fmt_num(D(100) * 1000 / 3600, 4),
     "units-07": lambda: fmt_num(D("2.5") * D("4046.8564224"), 2),
     "units-08": lambda: fmt_num(D("26.2") * D("1.609344") * D("5.5"), 1),
+    # science (closed forms, exact series, or an independent fixed-step solver)
+    "sci-01": lambda: fmt_num(math.log(1234.5678), 8),
+    "sci-02": lambda: fmt_num(7.3 ** 2.41, 6),
+    "sci-03": lambda: fmt_num(math.log10(0.000732), 8),
+    "sci-04": lambda: fmt_num(math.degrees(math.atan2(7, -3)), 6),
+    "sci-05": lambda: str(math.comb(30, 13)),
+    "sci-06": lambda: fmt_num(1.7 ** 1.7 * (math.log(1.7) + 1), 8),
+    "sci-07": lambda: fmt_num(math.sqrt(math.pi) / 2 * math.erf(1.5), 10),
+    "sci-08": lambda: fmt_num(sine_integral(10), 10),
+    "sci-09": lambda: fmt_num(math.pi / (2 * math.sqrt(2)), 10),
+    "sci-10": lambda: fmt_num(bisect(lambda x: math.exp(x) - 3 * x, 0, 1), 10),
+    "sci-11": lambda: fmt_num(math.exp(-2.25), 10),
+    "sci-12": lambda: fmt_num(damped(2), 8),
+    "sci-13": lambda: fmt_num(1 / (1 + 9 * math.exp(-3)), 10),
+    "sci-14": lambda: fmt_num(pendulum(5), 8),
+    "sci-15": lambda: "no",   # y' = 2e^(2t) + 1, but 2y - 1 = 2e^(2t) + 2t - 1
+    "sci-16": lambda: "yes",  # y' + y = -Ce^(-t) + 1 + Ce^(-t) + t - 1 = t
 }
+
