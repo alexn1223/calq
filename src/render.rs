@@ -71,14 +71,23 @@ fn approx_quantity(a: &crate::approx::Approx, notes: &mut Notes) -> Result<(Stri
     }
     let u = units::unit_string(&unit);
     if let Some(code) = a.dims.money_code() {
-        let d = approx::to_decimal(v).ok_or_else(|| CalqError::new("money amount out of range"))?;
-        return Ok((
-            format!("{value} {u}"),
-            format!(
-                "≈ {} {code}",
-                num::fmt_grouped(d, units::minor_digits(code))
-            ),
-        ));
+        // Group the digits the error supports; never print digits beyond them.
+        let shown = if value.contains('e') {
+            value.clone()
+        } else {
+            let d: rust_decimal::Decimal = value
+                .parse()
+                .map_err(|_| CalqError::new("money amount out of range"))?;
+            let minor = units::minor_digits(code);
+            let decimals = value.split_once('.').map_or(0, |(_, f)| f.len()) as u32;
+            let dp = if err < 0.5 * 10f64.powi(-(minor as i32)) {
+                minor
+            } else {
+                decimals.min(minor)
+            };
+            num::fmt_grouped(d, dp)
+        };
+        return Ok((format!("{value} {u}"), format!("≈ {shown} {code}")));
     }
     Ok((format!("{value} {u}"), format!("{text} {u}")))
 }
@@ -127,19 +136,40 @@ pub fn render(v: &Value, notes: &mut Notes) -> Result<Rendered> {
         Value::Text(t) => (t.clone(), t.clone()),
         Value::Range(a, b) => (format!("{a}..{b}"), format!("{a} to {b}")),
         Value::List(items) => {
+            // Approximate items share one error line (the largest) and one ≈ mark.
             let mut vals = Vec::new();
+            let mut worst: Option<f64> = None;
             for it in items {
-                vals.push(render(it, notes)?.value);
+                let mut scratch = Notes::default();
+                vals.push(render(it, &mut scratch)?.value);
+                if let Value::Approx(a) = it {
+                    let (_, err, _) = approx::in_display(a)?;
+                    worst = Some(worst.map_or(err, |w: f64| w.max(err)));
+                }
+                for s in scratch.assumptions {
+                    if !s.starts_with("approximate (64-bit") {
+                        notes.assume(s);
+                    }
+                }
+                scratch.warnings.into_iter().for_each(|w| notes.warn(w));
+                scratch.trace.into_iter().for_each(|t| notes.trace(t));
+                scratch.sources.into_iter().for_each(|t| notes.source(t));
+            }
+            if let Some(err) = worst {
+                notes.assume(format!(
+                    "approximate (64-bit floating point): estimated error ±{} (the largest of the list)",
+                    approx::fmt_err(err)
+                ));
             }
             let joined = vals.join(", ");
-            (
-                joined.clone(),
-                if joined.is_empty() {
-                    "(none)".into()
-                } else {
-                    joined
-                },
-            )
+            let text = if joined.is_empty() {
+                "(none)".into()
+            } else if worst.is_some() {
+                format!("≈ {joined}")
+            } else {
+                joined.clone()
+            };
+            (joined, text)
         }
         Value::Bool(b) => (b.to_string(), b.to_string()),
         Value::DateTime(dt) => (dt.to_string(), dt.strftime("%a %Y-%m-%d %H:%M").to_string()),

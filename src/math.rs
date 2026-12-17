@@ -200,18 +200,63 @@ fn tan_pole() -> CalqError {
     )
 }
 
-/// Error of f(x) when x is off by up to `err`: the largest change within that range.
-fn spread(f: &dyn Fn(f64) -> Result<f64>, x: f64, fx: f64, err: f64) -> f64 {
+/// Error of f(x) when x is off by up to `err`: the change of f at both ends of the
+/// range (exact for monotone f). Where an end leaves the domain, a closed edge (`edge`,
+/// such as 0 for sqrt) is used instead; an open one means the result may not exist.
+fn spread(
+    f: &dyn Fn(f64) -> Result<f64>,
+    x: f64,
+    fx: f64,
+    err: f64,
+    edge: Option<f64>,
+    name: &str,
+) -> Result<f64> {
     if err == 0.0 {
-        return rounding(fx);
+        return Ok(rounding(fx));
     }
     let mut worst: f64 = 0.0;
     for dx in [-err, err] {
-        if let Ok(y) = f(x + dx) {
-            worst = worst.max((y - fx).abs());
-        }
+        let y = match f(x + dx) {
+            Ok(y) => y,
+            Err(_) => match edge {
+                Some(e) if (e - x).abs() <= err => f(e)?,
+                _ => {
+                    return Err(CalqError::new(format!(
+                        "{name}: the argument may be outside the domain (it is {} ± {})",
+                        approx::fmt_number(x, err).0,
+                        approx::fmt_err(err)
+                    ))
+                    .hint("the argument is within its estimated error of a point where the function is undefined"));
+                }
+            },
+        };
+        worst = worst.max((y - fx).abs());
     }
-    worst + rounding(fx)
+    approx::finite_err(worst + rounding(fx))
+}
+
+/// The error of f1(name, x) when x is off by up to `err` (shared with calculus).
+pub fn f1_err(name: &str, x: f64, fx: f64, err: f64) -> Result<f64> {
+    spread1(name, x, fx, err)
+}
+
+/// The error bound of f(x) for one-argument functions: endpoints for monotone ones, and a
+/// derivative bound where f turns (sin, cos, cosh), so a wide range is not missed.
+fn spread1(name: &str, x: f64, fx: f64, err: f64) -> Result<f64> {
+    let edge = match name {
+        "sqrt" => Some(0.0),
+        "asin" | "acos" => Some(x.signum()),
+        "acosh" => Some(1.0),
+        _ => None,
+    };
+    let ends = spread(&|t| f1(name, t), x, fx, err, edge, name)?;
+    let turn = match name {
+        "sin" => (x.cos().abs() * err + err * err / 2.0).min(2.0),
+        "cos" => (x.sin().abs() * err + err * err / 2.0).min(2.0),
+        "cosh" if x.abs() <= err => (fx - 1.0).abs(),
+        _ => 0.0,
+    };
+    Ok(ends.max(turn + rounding(fx)))
 }
 
 pub fn call(ev: &mut Evaluator, name: &str, args: &[Expr]) -> Result<Value> {
@@ -239,8 +284,8 @@ pub fn call(ev: &mut Evaluator, name: &str, args: &[Expr]) -> Result<Value> {
                 let (xv, xe) = plain(ev, x, name)?;
                 let (bv, be) = plain(ev, b, name)?;
                 let v = log_base(xv, bv)?;
-                let err = spread(&|t| log_base(t, bv), xv, v, xe)
-                    + spread(&|t| log_base(xv, t), bv, v, be);
+                let err = spread(&|t| log_base(t, bv), xv, v, xe, None, "log")?
+                    + spread(&|t| log_base(xv, t), bv, v, be, None, "log")?;
                 Ok(Value::Approx(Approx::number(v, err)))
             }
             [_] => Err(CalqError::new(
@@ -292,7 +337,19 @@ pub fn call(ev: &mut Evaluator, name: &str, args: &[Expr]) -> Result<Value> {
             let (x, xe) = ev.plain_f64(&av, "the first argument of mod")?;
             let (y, ye) = ev.plain_f64(&bv, "the second argument of mod")?;
             let v = f2("mod", x, y)?;
-            Ok(Value::Approx(Approx::number(v, xe + ye + rounding(v))))
+            let q = x / y;
+            let q_err = (xe + q.abs() * ye) / y.abs() + rounding(q);
+            let mut err = xe + ye * (q.floor().abs() + 1.0) + rounding(v);
+            if (q - q.round()).abs() <= q_err {
+                // Within its error of a multiple of y: mod jumps between ~0 and ~|y| here.
+                ev.notes.warn(format!(
+                    "the first argument is within its error of a multiple of {}, so mod may be near 0 or near {}",
+                    approx::fmt_number(y, ye).0,
+                    approx::fmt_number(y, ye).0
+                ));
+                err = err.max(y.abs());
+            }
+            Ok(Value::Approx(Approx::number(v, err)))
         }
         "floor" | "ceil" | "sign" => {
             let [x] = args else {
@@ -357,7 +414,7 @@ fn unary(ev: &mut Evaluator, name: &str, args: &[Expr]) -> Result<Value> {
         return Err(tan_pole());
     }
     let v = f1(name, xv)?;
-    let err = spread(&|t| f1(name, t), xv, v, xe);
+    let err = spread1(name, xv, v, xe)?;
     if matches!(name, "asin" | "acos" | "atan") {
         ev.notes
             .assume("the angle is in radians (convert with -> deg)");
@@ -493,7 +550,7 @@ fn root_value(ev: &mut Evaluator, v: Value, n: i64, name: &str) -> Result<Value>
     let err = if a.v == 0.0 {
         a.err.powf(1.0 / n as f64)
     } else {
-        spread(&f, a.v, v, a.err)
+        spread(&f, a.v, v, a.err, Some(0.0), name)?
     };
     Ok(Value::Approx(Approx {
         v,
@@ -531,7 +588,15 @@ fn whole_part(ev: &mut Evaluator, v: Value, name: &str) -> Result<Value> {
                 ev.notes
                     .warn("the value is within its error of 0, so its sign is uncertain");
             }
-            let d = approx::to_decimal(x).ok_or_else(|| {
+            // Work on the float itself: a whole float converts exactly, and the sign of a
+            // tiny number needs no decimal at all.
+            let r = match name {
+                "floor" => x.floor(),
+                "ceil" => x.ceil(),
+                _ if x == 0.0 => 0.0,
+                _ => x.signum(),
+            };
+            let d = approx::to_decimal(r).ok_or_else(|| {
                 CalqError::new(format!("{name}: the number is out of calq's exact range"))
             })?;
             let mut q = Quantity {

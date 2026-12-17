@@ -211,7 +211,7 @@ impl<'a, 'r> Evaluator<'a, 'r> {
         }
     }
 
-    /// An exact quantity; an approximate one is converted when it fits (for rounding).
+    /// An exact quantity; an approximate one is converted as the float it is.
     pub fn exact_quantity(&self, v: &Value) -> Result<Quantity> {
         if let Value::Approx(a) = v {
             let (x, _, unit) = approx::in_display(a)?;
@@ -237,10 +237,7 @@ impl<'a, 'r> Evaluator<'a, 'r> {
     pub fn as_quantity<'v>(&self, v: &'v Value) -> Result<&'v Quantity> {
         match v {
             Value::Num(q) => Ok(q),
-            Value::Approx(_) => Err(CalqError::new(
-                "this needs an exact number, got an approximate one",
-            )
-            .hint("round it first, for example round(x, 6)")),
+            Value::Approx(a) => Err(approx_not_exact(a)),
             Value::Name(n) => Err(self.unknown_name(n)),
             other => Err(CalqError::new(format!(
                 "expected a number, got {}",
@@ -257,8 +254,15 @@ impl<'a, 'r> Evaluator<'a, 'r> {
                     a.dims.describe()
                 )));
             }
-            return approx::to_decimal(a.v)
-                .ok_or_else(|| CalqError::new(format!("{what} is outside calq's exact range")));
+            // Only a value that is certainly one whole number counts (an order, a count);
+            // anything else would turn an approximation into a silently exact input.
+            let n = a.v.round();
+            if (a.v - n).abs() <= a.err && a.err < 0.25 && n.abs() < 9.0e15 {
+                return approx::to_decimal(n).ok_or_else(|| {
+                    CalqError::new(format!("{what} is outside calq's exact range"))
+                });
+            }
+            return Err(approx_not_exact(a));
         }
         let q = self.as_quantity(v)?;
         if !q.dims.is_none() {
@@ -328,4 +332,15 @@ fn calendar_span(n: Decimal, unit: &str) -> Result<Value> {
     };
     span.map(Value::CalSpan)
         .map_err(|e| CalqError::new(e.to_string()))
+}
+
+/// The error for an approximate value where only an exact one makes sense.
+fn approx_not_exact(a: &Approx) -> CalqError {
+    let (v, err, _) = approx::in_display(a).unwrap_or((a.v, a.err, Default::default()));
+    CalqError::new(format!(
+        "this needs an exact number, but this one is approximate (≈ {} ±{})",
+        approx::fmt_number(v, err).0,
+        approx::fmt_err(err)
+    ))
+    .hint("money, deposits, loans, dates and counts take exact numbers only; write the value out exactly if you know it")
 }

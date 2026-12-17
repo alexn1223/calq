@@ -235,13 +235,15 @@ pub fn ode(ev: &mut Evaluator, args: &[Expr]) -> Result<Value> {
                         .hint("y(0..3 by 0.5)"),
                 );
             }
-            let n = ((b - a) / s + 1e-9).floor() as usize + 1;
-            if n > MAX_POINTS {
+            // Count in floating point first: (b - a) / s can be 1e300 or not finite.
+            let count = ((b - a) / s + 1e-9).floor() + 1.0;
+            if !count.is_finite() || count > MAX_POINTS as f64 {
                 return Err(
                     CalqError::new(format!("a table has at most {MAX_POINTS} points"))
                         .hint("use a larger step"),
                 );
             }
+            let n = count as usize;
             Target::Table((0..n).map(|i| a + s * i as f64).collect())
         }
         e => {
@@ -412,7 +414,8 @@ fn integrate(
     let mut y = y0.to_vec();
     let mut k = vec![vec![0.0; n]; 7];
     f(t, &y, &mut k[0])?;
-    let mut h = dir * (span.abs() * 1e-3).min(0.1);
+    // The first step scales with the span; the error control shrinks it as needed.
+    let mut h = dir * span.abs() * 1e-3;
     let hmin = 1e-12 * span.abs();
     let mut steps = 0;
     let mut tmp = vec![0.0; n];
@@ -484,7 +487,9 @@ fn integrate(
             (0.9 * err.powf(-0.2)).clamp(0.2, 5.0)
         };
         h *= factor;
-        if h.abs() < hmin && (t1 - t) * dir > hmin {
+        // Only a step that was just rejected and still shrinks below the minimum means
+        // the solution runs away; a small step that succeeded is fine.
+        if err > 1.0 && h.abs() < hmin && (t1 - t) * dir > hmin {
             return Err(blow_up(t));
         }
     }

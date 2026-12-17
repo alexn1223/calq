@@ -69,17 +69,32 @@ pub fn reported_err(a: &Value) -> f64 {
         .unwrap()
 }
 
-/// An approximate answer within its stated error of the truth (plus display rounding).
+/// An approximate answer within its stated error of the truth, plus half a unit in the
+/// last digit the error lets the display show (derived from the error, not from the
+/// trimmed text, so "2" does not get ±0.5).
 pub fn check_num(q: &str, truth: f64) {
     let a = ok(q);
     let v: f64 = a["value"].as_str().unwrap().parse().unwrap();
     let err = reported_err(&a);
-    let tol = 2.0 * err + half_last_digit(a["value"].as_str().unwrap()) + 1e-300;
+    let tol = err + display_half_digit(v, err) + 1e-300;
     assert!(
         (v - truth).abs() <= tol,
         "{q}: got {v} ±{err}, truth {truth}, off by {}",
         (v - truth).abs()
     );
+}
+
+/// Half a unit in the last significant digit shown for `v` with error `err`.
+pub fn display_half_digit(v: f64, err: f64) -> f64 {
+    if v == 0.0 || v.abs() <= err {
+        return 0.0;
+    }
+    let digits = if err == 0.0 {
+        15.0
+    } else {
+        (v.abs() / err).log10().floor().clamp(1.0, 15.0)
+    };
+    0.5 * 10f64.powf(v.abs().log10().floor() - digits + 1.0)
 }
 
 pub fn list_len(q: &str) -> usize {

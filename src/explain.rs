@@ -165,7 +165,7 @@ const MATH: &str = "\
 Math functions
 Exact when the result is exact (sqrt(16) = 4, 10! = 3628800); otherwise approximate:
 a 64-bit float whose text starts with ≈ and whose assumptions state the estimated
-error. Only the digits the error supports are shown, so sin(pi) is 0 (±1e-16).
+error. Only the digits the error supports are shown, so sin(pi) is 0 (±9e-16).
 Numbers beyond the exact range (1e30, 6.626e-34) become approximate, with a note.
   sqrt(2)                                     → 1.41421356237
   sqrt(16 m^2)                                → 4 m
@@ -194,7 +194,8 @@ const CALCULUS: &str = "\
 Calculus (numeric, plain numbers only; each result states its estimated error)
 diff(expr, x, at[, order]) is a derivative at a point (order 1 to 4).
 integral(expr, x, a, b) is a definite integral; bounds may be inf or -inf.
-solve(lhs = rhs, x[, lo..hi]) finds every real root in the range (default -1000..1000).
+solve(lhs = rhs, x[, lo..hi]) finds the roots where the curve crosses zero, scanning
+20001 points of the range (default -1000..1000); roots closer than a scan step can be missed.
   diff(x^3, x, 2)                             → 12
   diff(sin(x), x, 0, 2)                       → 0
   integral(sin(x), x, 0, pi)                  → 2

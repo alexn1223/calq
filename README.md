@@ -241,7 +241,7 @@ Take rates only from our documents; if a rate is a range, compute both ends.
 | angles | `30 deg` or `0.5 rad`; a plain number in `sin` is read as radians, and the answer says so |
 | derivatives | `diff(x^x, x, 1.7)`, up to 4th order |
 | integrals | `integral(sin(x)/x, x, 0, 10)`; bounds may be `inf` |
-| roots | `solve(e^x = 3*x, x)` finds every real root in a range |
+| roots | `solve(e^x = 3*x, x)` finds the roots where the curve crosses zero, scanning 20,001 points of a range |
 | ODEs | `ode(y' = y*(1 - y), y(0) = 0.1, y(3))`, higher orders, systems, and tables `y(0..2 by 0.5)` |
 | checking a solution | `check(y = C1*sin(x) + C2*cos(x), y'' = -y, y(0) = 2, y'(0) = 3)` → `true` |
 
@@ -265,7 +265,7 @@ $ calq eval "integral(sin(x)/x, x, 0, 10)"
 What calq refuses rather than guesses:
 
 - `tan(pi/2)` is a pole, `ln(-1)` is outside the domain, and `log(100)` is ambiguous (ln or log10?). All three are errors with a hint.
-- `sqrt(2)*sqrt(2) - 2` gives `≈ 0 (±1e-15)` with a warning about cancellation, not `4.4e-16`.
+- `sqrt(2)*sqrt(2) - 2` gives `≈ 0 (±2e-15)` with a warning about cancellation, not `4.4e-16`.
 - A solution that blows up (`y' = y^2, y(0) = 1` near t = 1) or a stiff problem is an error that says so.
 - There is no symbolic algebra: calq won't derive `y = C·e^(-2x)` for you. Derive it yourself (or let the model do it), then `check` it.
 - `2x` is not `2*x`. calq has no implied multiplication, because `2t` already means 2 tonnes.

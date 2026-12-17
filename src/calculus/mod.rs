@@ -25,7 +25,8 @@ const FN2: &[&str] = &["atan2", "log", "root", "mod"];
 
 #[derive(Debug, Clone)]
 pub enum Code {
-    Const(f64),
+    /// A value computed once, with its error.
+    Const(f64, f64),
     Slot(usize),
     Neg(Box<Code>),
     Bin(BinOp, Box<Code>, Box<Code>),
@@ -37,7 +38,7 @@ pub enum Code {
 impl Code {
     pub fn eval(&self, env: &[f64]) -> Result<f64> {
         Ok(match self {
-            Code::Const(c) => *c,
+            Code::Const(c, _) => *c,
             Code::Slot(i) => env[*i],
             Code::Neg(a) => -a.eval(env)?,
             Code::Abs(a) => a.eval(env)?.abs(),
@@ -58,6 +59,99 @@ impl Code {
             }
             Code::Fn1(name, a) => crate::math::f1(name, a.eval(env)?)?,
             Code::Fn2(name, a, b) => crate::math::f2(name, a.eval(env)?, b.eval(env)?)?,
+        })
+    }
+}
+
+impl Code {
+    /// (value, error bound, magnitude) with first-order error propagation. Slots carry
+    /// their own errors (a derivative estimate, say). The magnitude is the size of the
+    /// terms that went in, so a residual can be judged against it even when the terms
+    /// cancel (y'' + y = 0).
+    pub fn eval_err(&self, env: &[(f64, f64)]) -> Result<(f64, f64, f64)> {
+        use approx::rounding;
+        Ok(match self {
+            Code::Const(c, e) => (*c, *e, c.abs()),
+            Code::Slot(i) => (env[*i].0, env[*i].1, env[*i].0.abs()),
+            Code::Neg(a) => {
+                let (v, e, m) = a.eval_err(env)?;
+                (-v, e, m)
+            }
+            Code::Abs(a) => {
+                let (v, e, m) = a.eval_err(env)?;
+                (v.abs(), e, m)
+            }
+            Code::Bin(op, a, b) => {
+                let (x, ex, mx) = a.eval_err(env)?;
+                let (y, ey, my) = b.eval_err(env)?;
+                match op {
+                    BinOp::Add | BinOp::Sub => {
+                        let v = if *op == BinOp::Add { x + y } else { x - y };
+                        (v, ex + ey + rounding(v), mx + my)
+                    }
+                    BinOp::Mul => {
+                        let v = x * y;
+                        (
+                            v,
+                            x.abs() * ey + y.abs() * ex + ex * ey + rounding(v),
+                            mx * my,
+                        )
+                    }
+                    BinOp::Div => {
+                        if y == 0.0 {
+                            return Err(CalqError::new("division by zero"));
+                        }
+                        let v = x / y;
+                        let e = if y.abs() <= ey {
+                            f64::INFINITY
+                        } else {
+                            (ex + v.abs() * ey) / (y.abs() - ey) + rounding(v)
+                        };
+                        (v, e, mx / y.abs())
+                    }
+                    BinOp::Pow => {
+                        let v = pow(x, y)?;
+                        let mut e = rounding(v);
+                        if x != 0.0 {
+                            e += (y * v).abs() * (ex / x.abs());
+                            if ey > 0.0 && x > 0.0 {
+                                e += (v * x.ln()).abs() * ey;
+                            }
+                        } else if y > 0.0 {
+                            e += ex.powf(y);
+                        }
+                        (v, e, v.abs())
+                    }
+                }
+            }
+            Code::Fn1(name, a) => {
+                let (x, ex, _) = a.eval_err(env)?;
+                let v = crate::math::f1(name, x)?;
+                (v, crate::math::f1_err(name, x, v, ex)?, v.abs())
+            }
+            Code::Fn2(name, a, b) => {
+                let (x, ex, _) = a.eval_err(env)?;
+                let (y, ey, _) = b.eval_err(env)?;
+                let v = crate::math::f2(name, x, y)?;
+                // The larger change at either end, for each argument in turn.
+                let side = |dx: f64, dy: f64| -> f64 {
+                    if dx == 0.0 && dy == 0.0 {
+                        return 0.0;
+                    }
+                    [1.0, -1.0]
+                        .iter()
+                        .map(|s| {
+                            crate::math::f2(name, x + s * dx, y + s * dy)
+                                .map_or(f64::INFINITY, |w| (w - v).abs())
+                        })
+                        .fold(0.0, f64::max)
+                };
+                (
+                    v,
+                    side(ex, 0.0) + side(0.0, ey) + approx::rounding(v),
+                    v.abs(),
+                )
+            }
         })
     }
 }
@@ -141,10 +235,10 @@ pub fn compile(ev: &mut Evaluator, e: &Expr, slots: &[&str]) -> Result<Code> {
                 return Err(units_error("", &crate::ast::UnitExpr::default(), &[]));
             }
         }
-        let (x, _) = ev
+        let (x, e) = ev
             .plain_f64(&v, "a value inside calculus")
             .map_err(|err| err.hint("calculus works on plain numbers"))?;
-        return Ok(Code::Const(x));
+        return Ok(Code::Const(x, e));
     }
     Ok(match e {
         Expr::Var(n) => Code::Slot(slots.iter().position(|s| s == n).expect("slot")),
@@ -157,7 +251,7 @@ pub fn compile(ev: &mut Evaluator, e: &Expr, slots: &[&str]) -> Result<Code> {
         Expr::Percent(a) => Code::Bin(
             BinOp::Div,
             Box::new(compile(ev, a, slots)?),
-            Box::new(Code::Const(100.0)),
+            Box::new(Code::Const(100.0, 0.0)),
         ),
         Expr::Call(name, args) => {
             if let (Some(f), [a]) = (FN1.iter().find(|f| **f == name), args.as_slice()) {
@@ -201,6 +295,12 @@ pub struct Fn1Var {
 }
 
 impl Fn1Var {
+    /// The rounding error bound of f at x, if f is defined and the bound is finite.
+    pub fn noise(&self, x: f64) -> Option<f64> {
+        let (_, e, _) = self.code.eval_err(&[(x, 0.0)]).ok()?;
+        e.is_finite().then_some(e)
+    }
+
     pub fn at(&self, x: f64) -> Result<f64> {
         self.code.eval(&[x]).map_err(|e| CalqError {
             message: format!("{} at {} = {}", e.message, self.var, short(x)),
@@ -223,19 +323,34 @@ pub fn var_name(e: &Expr, usage: &str) -> Result<String> {
 
 /// A bound: a plain number, or `inf` / `-inf`.
 fn bound(ev: &mut Evaluator, e: &Expr) -> Result<f64> {
+    Ok(bound_err(ev, e)?.0)
+}
+
+/// A bound with its error: 2.001 is not exactly a binary float, and the integral moves
+/// by f(b) times that difference.
+fn bound_err(ev: &mut Evaluator, e: &Expr) -> Result<(f64, f64)> {
     match e {
-        Expr::Var(n) if n == "inf" => return Ok(f64::INFINITY),
+        Expr::Var(n) if n == "inf" => return Ok((f64::INFINITY, 0.0)),
         Expr::Neg(inner) if matches!(inner.as_ref(), Expr::Var(n) if n == "inf") => {
-            return Ok(f64::NEG_INFINITY);
+            return Ok((f64::NEG_INFINITY, 0.0));
         }
         _ => {}
     }
     let v = ev.eval(e)?;
-    Ok(ev.plain_f64(&v, "a bound")?.0)
+    let (x, err) = ev.plain_f64(&v, "a bound")?;
+    // An exact decimal that is not a binary float is off by up to half a unit.
+    let err = if matches!(v, Value::Num(_)) && err == 0.0 && x.fract() != 0.0 {
+        approx::rounding(x) / 2.0
+    } else {
+        err
+    };
+    Ok((x, err))
 }
 
-fn result(v: f64, err: f64) -> Value {
-    Value::Approx(Approx::number(v, err + approx::rounding(v)))
+fn result(v: f64, err: f64) -> Result<Value> {
+    let v = approx::finite(v, "the result")?;
+    let err = approx::finite_err(err + approx::rounding(v))?;
+    Ok(Value::Approx(Approx::number(v, err)))
 }
 
 pub fn call(ev: &mut Evaluator, name: &str, args: &[Expr]) -> Result<Value> {
@@ -266,7 +381,7 @@ pub fn call(ev: &mut Evaluator, name: &str, args: &[Expr]) -> Result<Value> {
                 "central differences with Richardson extrapolation (Ridders), estimated error ±{}",
                 approx::fmt_err(err)
             ));
-            Ok(result(d, err))
+            result(d, err)
         }
         "integral" => {
             const USAGE: &str = "integral(expr, x, a, b); bounds may be inf or -inf";
@@ -275,13 +390,24 @@ pub fn call(ev: &mut Evaluator, name: &str, args: &[Expr]) -> Result<Value> {
             };
             let var = var_name(x, USAGE)?;
             let code = compile(ev, f, &[var.as_str()])?;
-            let (lo, hi) = (bound(ev, a)?, bound(ev, b)?);
+            let ((lo, elo), (hi, ehi)) = (bound_err(ev, a)?, bound_err(ev, b)?);
             let func = Fn1Var { code, var };
-            let r = methods::integrate(&|t| func.at(t), lo, hi)?;
+            let mut r = methods::integrate(&|t| func.at(t), lo, hi)?;
+            for (x, e) in [(lo, elo), (hi, ehi)] {
+                if e > 0.0 {
+                    if let Ok(fx) = func.at(x) {
+                        r.err += fx.abs() * e;
+                    }
+                }
+            }
             ev.notes.trace(format!(
                 "adaptive Gauss–Kronrod (7/15 points), {} intervals, estimated error ±{}",
                 r.intervals,
                 approx::fmt_err(r.err)
+            ));
+            ev.notes.assume(format!(
+                "the function was sampled at {} points or more; a peak narrower than the gaps between them can be missed",
+                r.intervals * 15
             ));
             if r.err > 1e-6 * r.value.abs().max(1e-300) {
                 ev.notes.warn(format!(
@@ -289,7 +415,7 @@ pub fn call(ev: &mut Evaluator, name: &str, args: &[Expr]) -> Result<Value> {
                     approx::fmt_err(r.err)
                 ));
             }
-            Ok(result(r.value, r.err))
+            result(r.value, r.err)
         }
         "solve" => solve(ev, args),
         "ode" => ode::ode(ev, args),
@@ -330,22 +456,42 @@ fn solve(ev: &mut Evaluator, args: &[Expr]) -> Result<Value> {
                 .hint("solve(cos(x) = x, x, 0..1)"),
         );
     }
-    ev.notes.assume(
-        "roots where the curve only touches zero without crossing (like x^2 = 0) may be missed",
-    );
     let func = Fn1Var {
         code,
         var: var.clone(),
     };
-    let roots = methods::roots(&|t| func.at(t), lo, hi);
-    ev.notes.trace(format!(
-        "scanned {lo}..{hi} for sign changes, then Brent's method: {} root(s)",
-        roots.len()
+    let found = methods::roots(&|t| func.at(t), &|t| func.noise(t), lo, hi)?;
+    ev.notes.assume(format!(
+        "roots where the curve only touches zero without crossing (like x^2 = 0), or two roots closer together than the scan step ({}), may be missed",
+        short(found.step)
     ));
-    match roots.as_slice() {
-        [] => Err(CalqError::new(format!("no real root found for {var} in {lo}..{hi}"))
-            .hint("try another range, or check the equation; roots that only touch zero are not found")),
-        [(v, e)] => Ok(result(*v, *e)),
-        many => Ok(Value::List(many.iter().map(|(v, e)| result(*v, *e)).collect())),
+    if found.dense {
+        ev.notes.warn(format!(
+            "roots were found in neighbouring scan steps, so others closer together than {} are probably missed; narrow the range",
+            short(found.step)
+        ));
+    }
+    ev.notes.trace(format!(
+        "scanned {} points of {}..{} for sign changes, then Brent's method; each error covers the stretch where the equation cannot be told from 0 in floating point: {} root(s)",
+        methods::SCAN_POINTS + 1,
+        short(lo),
+        short(hi),
+        found.list.len()
+    ));
+    match found.list.as_slice() {
+        [] => Err(CalqError::new(format!(
+            "no real root found for {var} in {}..{}",
+            short(lo),
+            short(hi)
+        ))
+        .hint(
+            "try another range, or check the equation; roots that only touch zero are not found",
+        )),
+        [(v, e)] => result(*v, *e),
+        many => Ok(Value::List(
+            many.iter()
+                .map(|(v, e)| result(*v, *e))
+                .collect::<Result<Vec<_>>>()?,
+        )),
     }
 }

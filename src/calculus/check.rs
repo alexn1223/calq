@@ -252,21 +252,22 @@ pub fn check(ev: &mut Evaluator, args: &[Expr]) -> Result<Value> {
     for c in &sets {
         for &x in &xs {
             match problem.residual(x, c) {
-                Ok((res, scale, lhs, rhs)) => {
+                Ok(r) => {
                     checked += 1;
-                    if res > 1e-6 * scale {
+                    if r.fails() {
                         ev.notes.trace(format!(
-                            "fails at {} = {}{}: left side {}, right side {}, residual {}",
+                            "fails at {} = {}{}: left side {}, right side {}, residual {} (allowed ±{})",
                             indep,
                             short(x),
                             describe(&constants, c),
-                            short(lhs),
-                            short(rhs),
-                            short(res)
+                            short(r.lhs),
+                            short(r.rhs),
+                            short(r.res),
+                            crate::approx::fmt_err(r.allowed())
                         ));
                         return Ok(Value::Bool(false));
                     }
-                    worst = worst.max(res / scale);
+                    worst = worst.max(r.relative());
                 }
                 Err(_) => skipped += 1,
             }
@@ -331,38 +332,94 @@ struct Problem<'a> {
 impl Problem<'_> {
     /// The k-th derivative of unknown `u` at x.
     fn value(&self, u: &str, k: usize, x: f64, c: &[f64]) -> Result<f64> {
+        Ok(self.value_err(u, k, x, c)?.0)
+    }
+
+    /// The k-th derivative of unknown `u` at x, with its error bound.
+    fn value_err(&self, u: &str, k: usize, x: f64, c: &[f64]) -> Result<(f64, f64)> {
         let code = &self.fcode.iter().find(|f| f.0 == u).expect("formula").1;
+        if k == 0 {
+            let mut env = Vec::with_capacity(c.len() + 1);
+            env.push((x, 0.0));
+            env.extend(c.iter().map(|v| (*v, 0.0)));
+            let (v, e, _) = code.eval_err(&env)?;
+            return Ok((v, e));
+        }
         let f = |t: f64| {
             let mut env = Vec::with_capacity(c.len() + 1);
             env.push(t);
             env.extend_from_slice(c);
             code.eval(&env)
         };
-        if k == 0 {
-            return f(x);
-        }
-        Ok(methods::derivative(&f, x, k as u32)?.0)
+        methods::derivative(&f, x, k as u32)
     }
 
-    /// (largest |lhs - rhs|, its scale, lhs, rhs) over the equations at x.
-    fn residual(&self, x: f64, c: &[f64]) -> Result<(f64, f64, f64, f64)> {
-        let mut env = vec![x];
-        env.extend_from_slice(c);
+    /// The worst equation at x: (|lhs - rhs|, its error bound, the size of its terms,
+    /// lhs, rhs). The residual is judged against the error of computing it (rounding and
+    /// derivative estimates), and against the size of the terms, not against 1 + |lhs|:
+    /// that let y = 1e-7*x pass y' = -2y.
+    fn residual(&self, x: f64, c: &[f64]) -> Result<Residual> {
+        let mut env = vec![(x, 0.0)];
+        env.extend(c.iter().map(|v| (*v, 0.0)));
         for (u, order) in self.unknowns {
             for k in 0..=*order {
-                env.push(self.value(u, k, x, c)?);
+                env.push(self.value_err(u, k, x, c)?);
             }
         }
-        let mut worst = (0.0, 1.0, 0.0, 0.0);
+        let mut worst: Option<Residual> = None;
         for (l, r) in self.ecode {
-            let (lv, rv) = (l.eval(&env)?, r.eval(&env)?);
-            let res = (lv - rv).abs();
-            let scale = 1.0 + lv.abs() + rv.abs();
-            if res / scale >= worst.0 / worst.1 {
-                worst = (res, scale, lv, rv);
+            let (lv, le, lm) = l.eval_err(&env)?;
+            let (rv, re, rm) = r.eval_err(&env)?;
+            let noise = le + re;
+            if !noise.is_finite() {
+                return Err(crate::error::CalqError::new("undefined"));
+            }
+            let res = Residual {
+                res: (lv - rv).abs(),
+                noise,
+                mag: lm + rm,
+                lhs: lv,
+                rhs: rv,
+            };
+            if worst.as_ref().is_none_or(|w| res.excess() >= w.excess()) {
+                worst = Some(res);
             }
         }
-        Ok(worst)
+        Ok(worst.unwrap_or(Residual {
+            res: 0.0,
+            noise: 0.0,
+            mag: 0.0,
+            lhs: 0.0,
+            rhs: 0.0,
+        }))
+    }
+}
+
+struct Residual {
+    res: f64,
+    noise: f64,
+    mag: f64,
+    lhs: f64,
+    rhs: f64,
+}
+
+impl Residual {
+    /// What is allowed: ten times the computed error, plus 1e-10 of the terms' size.
+    fn allowed(&self) -> f64 {
+        10.0 * self.noise + 1e-10 * self.mag
+    }
+    fn excess(&self) -> f64 {
+        self.res - self.allowed()
+    }
+    fn fails(&self) -> bool {
+        self.res > self.allowed()
+    }
+    fn relative(&self) -> f64 {
+        if self.mag > 0.0 {
+            self.res / self.mag
+        } else {
+            0.0
+        }
     }
 }
 

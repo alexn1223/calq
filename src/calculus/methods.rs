@@ -9,25 +9,112 @@ fn binom(n: u32, k: u32) -> f64 {
     (0..k).fold(1.0, |acc, i| acc * f64::from(n - i) / f64::from(i + 1))
 }
 
-/// Central-difference estimate of the n-th derivative with step h. Its error is a
-/// series in h^2, which is what Richardson extrapolation needs.
-fn central(f: F, x: f64, h: f64, n: u32) -> Result<f64> {
+/// Central-difference estimate of the n-th derivative with step h, and a bound on its
+/// rounding noise. Its truncation error is a series in h^2, which is what Richardson
+/// extrapolation needs; the noise grows like eps·|f|/h^n and nothing cancels it.
+fn central(f: F, x: f64, h: f64, n: u32) -> Result<(f64, f64)> {
+    // A step that x + h represents exactly, so the stencil is where we think it is.
+    let h = (x + h) - x;
+    if h == 0.0 {
+        return Err(CalqError::new(
+            "the step is below floating-point resolution",
+        ));
+    }
     let mut s = 0.0;
+    let mut mag = 0.0;
     for k in 0..=n {
         let sign = if k % 2 == 0 { 1.0 } else { -1.0 };
         let t = x + (f64::from(n) / 2.0 - f64::from(k)) * h;
-        s += sign * binom(n, k) * f(t)?;
+        let term = binom(n, k) * f(t)?;
+        s += sign * term;
+        mag += term.abs();
     }
-    Ok(s / h.powi(n as i32))
+    let scale = h.powi(n as i32);
+    Ok((s / scale, 8.0 * f64::EPSILON * mag / scale))
 }
 
-/// Ridders' method, run from two different first steps. The tableau's own estimate can
-/// miss rounding noise; two independent runs disagree by about that noise.
+/// Ridders' method from a ladder of first steps, smallest to largest. A first step that
+/// grows with |x| alone spans whole periods of sin(x) at x = 100 and converges falsely,
+/// so no single step is trusted: neighbouring runs must agree, and the pair that agrees
+/// best wins. Its error is the larger run error or their disagreement, whichever is
+/// bigger. A kink (abs(x) at 0) is refused: every central difference there is symmetric
+/// and would agree on a slope that does not exist.
 pub fn derivative(f: F, x: f64, n: u32) -> Result<(f64, f64)> {
-    let h0 = 0.4 * (1.0 + x.abs());
-    let (a, ea) = ridders(f, x, n, h0)?;
-    let (b, eb) = ridders(f, x, n, h0 * 0.73)?;
-    Ok((a, ea.max(eb).max((a - b).abs())))
+    const RUNGS: i32 = 14;
+    let top = 0.4 * (1.0 + x.abs());
+    let mut runs: Vec<Option<(f64, f64, f64)>> = Vec::new();
+    let mut first_err = None;
+    for k in (0..RUNGS).rev() {
+        let h0 = top / 4f64.powi(k);
+        match ridders(f, x, n, h0) {
+            Ok((v, e)) => runs.push(Some((v, e, h0))),
+            Err(e) => {
+                first_err.get_or_insert(e);
+                runs.push(None);
+            }
+        }
+    }
+    let mut best: Option<(f64, f64, f64)> = None;
+    for pair in runs.windows(2) {
+        let (Some((a, ea, ha)), Some((b, eb, _))) = (pair[0], pair[1]) else {
+            continue;
+        };
+        let cost = ea.max(eb).max((a - b).abs());
+        match best {
+            Some((_, c, _)) if cost >= c => {
+                if cost > 1e3 * c {
+                    break; // past the steps that resolve f: later agreement is false
+                }
+            }
+            _ => best = Some((if ea <= eb { a } else { b }, cost, ha)),
+        }
+    }
+    let Some((d, err, h0)) = best else {
+        f(x)?;
+        return Err(first_err
+            .unwrap_or_else(|| CalqError::new("the derivative could not be estimated here")));
+    };
+    if kink(f, x, h0 / 40.0)? {
+        return Err(CalqError::new(format!(
+            "the function is not differentiable at {} (its slope jumps there)",
+            super::short(x)
+        ))
+        .hint("the slopes from the left and from the right differ; try a point beside it"));
+    }
+    if !d.is_finite() || !err.is_finite() {
+        return Err(CalqError::new("the derivative does not exist here"));
+    }
+    Ok((d, err))
+}
+
+/// True when the slope from the left and from the right differ at x: their difference
+/// stays the same as the step shrinks, while for a smooth f it shrinks with the step.
+fn kink(f: F, x: f64, h: f64) -> Result<bool> {
+    let fx = f(x)?;
+    let mut prev: Option<f64> = None;
+    let mut steady = 0;
+    let mut h = h.max(1e-300);
+    for _ in 0..4 {
+        let (Ok(l), Ok(r)) = (f(x - h), f(x + h)) else {
+            return Ok(false);
+        };
+        let jump = (l - 2.0 * fx + r) / h;
+        let noise = 64.0 * f64::EPSILON * (l.abs() + fx.abs() + r.abs()) / h;
+        if jump.abs() <= noise {
+            return Ok(false);
+        }
+        if let Some(p) = prev {
+            let ratio = jump / p;
+            if (0.9..=1.1).contains(&ratio) {
+                steady += 1;
+            } else {
+                return Ok(false);
+            }
+        }
+        prev = Some(jump);
+        h /= 4.0;
+    }
+    Ok(steady == 3)
 }
 
 /// Ridders' method (Numerical Recipes `dfridr`), generalised to order 1–4.
@@ -37,6 +124,7 @@ fn ridders(f: F, x: f64, n: u32, h0: f64) -> Result<(f64, f64)> {
     const NTAB: usize = 12;
     const SAFE: f64 = 2.0;
     let mut h = h0;
+    let mut noise_of: Vec<f64> = Vec::with_capacity(NTAB);
     // Shrink the first step until f is defined on the whole stencil (ln near 0).
     let mut first = None;
     for _ in 0..12 {
@@ -48,6 +136,10 @@ fn ridders(f: F, x: f64, n: u32, h0: f64) -> Result<(f64, f64)> {
             Err(_) => h /= 8.0,
         }
     }
+    let first = first.map(|(v, noise)| {
+        noise_of.push(noise);
+        v
+    });
     let Some(first) = first else {
         // Report the function's own error at x itself.
         f(x)?;
@@ -62,14 +154,19 @@ fn ridders(f: F, x: f64, n: u32, h0: f64) -> Result<(f64, f64)> {
     let mut ans = first;
     for i in 1..NTAB {
         h /= CON;
-        a[0][i] = central(f, x, h, n)?;
+        let (v, noise) = central(f, x, h, n)?;
+        a[0][i] = v;
+        noise_of.push(noise);
         let mut fac = CON2;
         for j in 1..=i {
             a[j][i] = (a[j - 1][i] * fac - a[j - 1][i - 1]) / (fac - 1.0);
             fac *= CON2;
+            // Extrapolation amplifies the noise of the columns it uses, by at most ~3.
+            let floor = 3.0 * noise_of[i];
             let errt = (a[j][i] - a[j - 1][i])
                 .abs()
-                .max((a[j][i] - a[j - 1][i - 1]).abs());
+                .max((a[j][i] - a[j - 1][i - 1]).abs())
+                .max(floor);
             if errt <= err {
                 err = errt;
                 ans = a[j][i];
@@ -113,22 +210,29 @@ const WG: [f64; 4] = [
     0.417_959_183_673_469_4,
 ];
 
-/// (Kronrod estimate, |Kronrod - Gauss|) on [a, b].
+/// (Kronrod estimate, error) on [a, b]: |Kronrod - Gauss|, but never below the rounding
+/// of the sum itself (QUADPACK's 50·eps·∫|f| floor).
 fn gk15(f: F, a: f64, b: f64) -> Result<(f64, f64)> {
     let c = 0.5 * (a + b);
     let h = 0.5 * (b - a);
     let fc = f(c)?;
     let mut k = fc * WGK[7];
     let mut g = fc * WG[3];
+    let mut kabs = fc.abs() * WGK[7];
     for i in 0..7 {
         let dx = h * XGK[i];
-        let s = f(c - dx)? + f(c + dx)?;
+        let (l, r) = (f(c - dx)?, f(c + dx)?);
+        let s = l + r;
         k += WGK[i] * s;
+        kabs += WGK[i] * (l.abs() + r.abs());
         if i % 2 == 1 {
             g += WG[i / 2] * s;
         }
     }
-    Ok((k * h, ((k - g) * h).abs()))
+    let err = ((k - g) * h)
+        .abs()
+        .max(50.0 * f64::EPSILON * (kabs * h).abs());
+    Ok((k * h, err))
 }
 
 struct Piece {
@@ -182,48 +286,94 @@ pub fn integrate(f: F, a: f64, b: f64) -> Result<Integral> {
             ..r
         });
     }
+    // Finite pieces at growing scales (1, 10, 100, 1000 from the finite end), then a
+    // mapped tail. A single mapped range puts few nodes near a peak at x = 50.
+    let decades = |from: f64, dir: f64| -> Vec<(f64, f64)> {
+        let mut out = Vec::new();
+        let mut at = from;
+        for w in [1.0, 9.0, 90.0, 900.0] {
+            let next = at + dir * w;
+            out.push(if dir > 0.0 { (at, next) } else { (next, at) });
+            at = next;
+        }
+        out
+    };
+    let up_tail = |l: f64| {
+        move |t: f64| -> Result<f64> {
+            let x = l + t / (1.0 - t);
+            Ok(f(x)? / ((1.0 - t) * (1.0 - t)))
+        }
+    };
+    let down_tail = |u: f64| {
+        move |t: f64| -> Result<f64> {
+            let x = u - t / (1.0 - t);
+            Ok(f(x)? / ((1.0 - t) * (1.0 - t)))
+        }
+    };
+    let mut parts: Vec<Integral> = Vec::new();
     match (a.is_finite(), b.is_finite()) {
-        (true, true) => adaptive(f, a, b),
-        // [a, inf): x = a + t/(1-t)
-        (true, false) => adaptive(
-            &|t: f64| {
-                let x = a + t / (1.0 - t);
-                Ok(f(x)? / ((1.0 - t) * (1.0 - t)))
-            },
-            0.0,
-            1.0,
-        ),
-        // (-inf, b]: x = b - t/(1-t)
-        (false, true) => adaptive(
-            &|t: f64| {
-                let x = b - t / (1.0 - t);
-                Ok(f(x)? / ((1.0 - t) * (1.0 - t)))
-            },
-            0.0,
-            1.0,
-        ),
-        // (-inf, inf): x = t/(1-t^2)
-        (false, false) => adaptive(
-            &|t: f64| {
-                let d = 1.0 - t * t;
-                Ok(f(t / d)? * (1.0 + t * t) / (d * d))
-            },
-            -1.0,
-            1.0,
-        ),
+        (true, true) => parts.push(adaptive(f, a, b)?),
+        (true, false) => {
+            for (p, q) in decades(a, 1.0) {
+                parts.push(adaptive(f, p, q)?);
+            }
+            parts.push(adaptive(&up_tail(a + 1000.0), 0.0, 1.0)?);
+        }
+        (false, true) => {
+            for (p, q) in decades(b, -1.0) {
+                parts.push(adaptive(f, p, q)?);
+            }
+            parts.push(adaptive(&down_tail(b - 1000.0), 0.0, 1.0)?);
+        }
+        (false, false) => {
+            // [-1, 1], then 1..10..100..1000 on each side.
+            parts.push(adaptive(f, -1.0, 1.0)?);
+            for (p, q) in [(1.0, 10.0), (10.0, 100.0), (100.0, 1000.0)] {
+                parts.push(adaptive(f, p, q)?);
+                parts.push(adaptive(f, -q, -p)?);
+            }
+            parts.push(adaptive(&up_tail(1000.0), 0.0, 1.0)?);
+            parts.push(adaptive(&down_tail(-1000.0), 0.0, 1.0)?);
+        }
     }
+    let value: f64 = parts.iter().map(|p| p.value).sum();
+    let err: f64 = parts.iter().map(|p| p.err).sum::<f64>() + value.abs() * 4.0 * f64::EPSILON;
+    if !value.is_finite() || !err.is_finite() {
+        return Err(CalqError::new("the integral is too large or undefined"));
+    }
+    Ok(Integral {
+        value,
+        err,
+        intervals: parts.iter().map(|p| p.intervals).sum(),
+    })
 }
 
+/// Initial uniform panels of every range, so one Gauss–Kronrod panel that happens to see
+/// only zeros cannot claim convergence.
+const START_PANELS: usize = 16;
+
 fn adaptive(f: F, a: f64, b: f64) -> Result<Integral> {
-    let (v, e) = gk15(f, a, b)?;
     let mut heap = BinaryHeap::new();
-    heap.push(Piece {
-        a,
-        b,
-        value: v,
-        err: e,
-    });
-    let (mut total, mut total_err) = (v, e);
+    let (mut total, mut total_err) = (0.0, 0.0);
+    let width = (b - a) / START_PANELS as f64;
+    for i in 0..START_PANELS {
+        // Both ends from the same formula, so neighbouring panels share them exactly.
+        let p = if i == 0 { a } else { a + width * i as f64 };
+        let q = if i + 1 == START_PANELS {
+            b
+        } else {
+            a + width * (i + 1) as f64
+        };
+        let (v, e) = gk15(f, p, q)?;
+        total += v;
+        total_err += e;
+        heap.push(Piece {
+            a: p,
+            b: q,
+            value: v,
+            err: e,
+        });
+    }
     loop {
         let tol = (1e-13 * total.abs()).max(1e-15);
         if total_err <= tol {
@@ -330,37 +480,121 @@ fn brent(f: F, mut a: f64, mut b: f64, mut fa: f64, mut fb: f64) -> Option<(f64,
     Some((b, (b - a).abs().max(4.0 * f64::EPSILON * b.abs())))
 }
 
+pub struct Roots {
+    /// (root, error bound)
+    pub list: Vec<(f64, f64)>,
+    /// Roots were found in neighbouring scan steps, so others may hide between samples.
+    pub dense: bool,
+    pub step: f64,
+}
+
+pub const SCAN_POINTS: usize = 20_000;
+const MAX_ROOTS: usize = 1000;
+
 /// Every sign change of f in [lo, hi], refined by Brent. Poles are rejected: a "root"
 /// where |f| is larger than at both ends of its bracket is a jump, not a zero.
-pub fn roots(f: F, lo: f64, hi: f64) -> Vec<(f64, f64)> {
-    const N: usize = 20_000;
-    let step = (hi - lo) / N as f64;
-    let mut out: Vec<(f64, f64)> = Vec::new();
+///
+/// Each root's error is the half-width of the zone where f cannot be told from zero:
+/// `noise(x)` bounds the rounding error of f at x, and the zone ends where f is larger
+/// than its noise, with opposite signs, on both sides. Brent's bracket alone says
+/// nothing about that: x^3 - 3x^2 + 3x - 1 is pure noise within 1e-5 of 1.
+pub fn roots(f: F, noise: &dyn Fn(f64) -> Option<f64>, lo: f64, hi: f64) -> Result<Roots> {
+    let step = (hi - lo) / SCAN_POINTS as f64;
+    if !step.is_finite() || step <= 0.0 {
+        return Err(
+            CalqError::new("the search range is too wide (beyond 1e308)")
+                .hint("give a narrower range: solve(…, x, -1e6..1e6)"),
+        );
+    }
+    let mut cand: Vec<(f64, f64, usize)> = Vec::new(); // root, bracket width, scan index
     let mut prev: Option<(f64, f64)> = None;
-    for i in 0..=N {
-        let x = if i == N { hi } else { lo + step * i as f64 };
+    let mut zeros_from: Option<f64> = None;
+    for i in 0..=SCAN_POINTS {
+        let x = if i == SCAN_POINTS {
+            hi
+        } else {
+            lo + step * i as f64
+        };
         let Ok(fx) = f(x) else {
             prev = None;
+            zeros_from = None;
             continue;
         };
         if fx == 0.0 {
-            out.push((x, 0.0));
+            if let (Some((_, pf)), Some(from)) = (prev, zeros_from) {
+                if pf == 0.0 {
+                    // A run of exact zeros (underflow): find its end, then refuse.
+                    let mut end = x;
+                    for j in i + 1..=SCAN_POINTS {
+                        let nx = lo + step * j as f64;
+                        if f(nx).ok() != Some(0.0) {
+                            break;
+                        }
+                        end = nx;
+                    }
+                    return Err(zero_run(from, end));
+                }
+            }
+            zeros_from = Some(x);
+            cand.push((x, 0.0, i));
             prev = Some((x, fx));
             continue;
         }
+        zeros_from = None;
         if let Some((px, pf)) = prev {
             if pf != 0.0 && pf.signum() != fx.signum() {
-                if let Some((r, e)) = brent(f, px, x, pf, fx) {
+                if let Some((r, w)) = brent(f, px, x, pf, fx) {
                     let fr = f(r).map(f64::abs).unwrap_or(f64::INFINITY);
                     if fr <= pf.abs().max(fx.abs()) {
-                        out.push((r, e));
+                        cand.push((r, w, i));
                     }
                 }
             }
         }
+        if cand.len() > MAX_ROOTS {
+            return Err(CalqError::new(format!(
+                "more than {MAX_ROOTS} roots in this range, and roots closer together than the scan step are missed"
+            ))
+            .hint("narrow the range"));
+        }
         prev = Some((x, fx));
     }
+    let dense = cand.windows(2).any(|w| w[1].2 <= w[0].2 + 1);
+    let mut out: Vec<(f64, f64)> = cand
+        .iter()
+        .map(|&(r, w, _)| (r, zone(f, noise, r, w, step)))
+        .collect();
     out.sort_by(|a, b| a.0.total_cmp(&b.0));
-    out.dedup_by(|a, b| (a.0 - b.0).abs() <= a.1 + b.1 + 1e-12 * b.0.abs());
-    out
+    out.dedup_by(|a, b| (a.0 - b.0).abs() <= a.1 + b.1);
+    Ok(Roots {
+        list: out,
+        dense,
+        step,
+    })
+}
+
+fn zero_run(from: f64, to: f64) -> CalqError {
+    CalqError::new(format!(
+        "the function is zero to machine precision on the whole stretch {}..{}, so its roots cannot be told apart",
+        super::short(from),
+        super::short(to)
+    ))
+    .hint("the values there are too small for floating point (underflow); narrow the range or rescale the equation")
+}
+
+/// Half-width of the stretch around r where f is within its noise of zero, at least the
+/// bracket width. If f never clears its noise, the scan step is the honest answer.
+fn zone(f: F, noise: &dyn Fn(f64) -> Option<f64>, r: f64, bracket: f64, step: f64) -> f64 {
+    let floor = bracket.max(4.0 * f64::EPSILON * r.abs()).max(1e-300);
+    let mut d = floor;
+    while d <= step {
+        let (a, b) = (r - d, r + d);
+        if let (Ok(fa), Ok(fb), Some(na), Some(nb)) = (f(a), f(b), noise(a), noise(b)) {
+            if fa.abs() > na && fb.abs() > nb && fa.signum() != fb.signum() {
+                return d;
+            }
+        }
+        d *= 2.0;
+    }
+    step.max(floor)
 }

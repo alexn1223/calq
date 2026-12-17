@@ -55,6 +55,9 @@ pub fn call(ev: &mut Evaluator, name: &str, args: &[Expr]) -> Result<Value> {
                 }
                 _ => return Err(arity(name, "round(x) or round(x, decimals)")),
             };
+            if let Value::Approx(a) = &x {
+                return round_approx(a, dp);
+            }
             let mut q = ev.exact_quantity(&x)?;
             q.value = num::round(q.value, dp);
             Ok(Value::Num(q))
@@ -149,4 +152,35 @@ pub fn weekday_name(w: Weekday) -> &'static str {
         Weekday::Saturday => "Saturday",
         Weekday::Sunday => "Sunday",
     }
+}
+
+/// round() of an approximate value: exact when the error cannot move it across a rounding
+/// boundary (round(sqrt(2), 6) = 1.414214), otherwise still approximate.
+fn round_approx(a: &crate::approx::Approx, dp: u32) -> Result<Value> {
+    let (x, err, unit) = crate::approx::in_display(a)?;
+    let d = crate::approx::to_decimal(x)
+        .ok_or_else(|| CalqError::new("the number is out of calq's exact range"))?;
+    let r = num::round(d, dp);
+    let rf = rust_decimal::prelude::ToPrimitive::to_f64(&r).unwrap_or(f64::NAN);
+    let half = 0.5 * 10f64.powi(-(dp as i32));
+    let display = (!unit.0.is_empty()).then_some(unit);
+    if (x - rf).abs() + err < half * (1.0 - 1e-9) {
+        return Ok(Value::Num(Quantity {
+            value: r,
+            dims: a.dims.clone(),
+            display,
+        }));
+    }
+    let factor = if a.display.is_some() { a.v / x } else { 1.0 };
+    let factor = if factor.is_finite() && factor != 0.0 {
+        factor
+    } else {
+        1.0
+    };
+    Ok(Value::Approx(crate::approx::Approx {
+        v: rf * factor,
+        err: (err + (x - rf).abs()) * factor.abs(),
+        dims: a.dims.clone(),
+        display: a.display.clone(),
+    }))
 }

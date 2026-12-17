@@ -24,9 +24,27 @@ pub struct Approx {
     pub display: Option<UnitExpr>,
 }
 
-/// Rounding error of one floating-point result.
+/// Rounding error of one floating-point result. Below the normal range (about 2e-308)
+/// the spacing of floats is fixed, so the error never drops under one subnormal step.
 pub fn rounding(v: f64) -> f64 {
-    v.abs() * f64::EPSILON
+    (v.abs() * f64::EPSILON).max(SUBNORMAL_STEP)
+}
+
+/// The spacing of floats near zero (2^-1074).
+pub const SUBNORMAL_STEP: f64 = 4.9e-324;
+
+/// An error bound that is itself a finite number, or an error.
+pub fn finite_err(err: f64) -> Result<f64> {
+    if err.is_finite() {
+        Ok(err)
+    } else {
+        Err(
+            CalqError::new("the error of this result cannot be bounded in 64-bit floating point")
+                .hint(
+                    "the numbers involved are near the limits of floating point (1e-308 to 1e308)",
+                ),
+        )
+    }
 }
 
 fn dec_f64(d: Decimal) -> f64 {
@@ -89,6 +107,12 @@ impl Approx {
 
     /// A literal written in unit `u` that is out of the exact range.
     pub fn literal(x: f64, u: Option<&UnitExpr>) -> Result<Approx> {
+        if x == 0.0 {
+            return Err(CalqError::new(
+                "this number is too small even for an approximate result (below about 5e-324)",
+            )
+            .hint("rescale the problem, for example work in smaller units"));
+        }
         match u {
             None => Ok(Approx::number(x, rounding(x))),
             Some(u) => {
@@ -165,7 +189,7 @@ pub fn arith(op: BinOp, a: &Approx, b: &Approx, notes: &mut Notes) -> Result<App
             }
             Ok(Approx {
                 v,
-                err: a.err + b.err + rounding(v),
+                err: finite_err(a.err + b.err + rounding(v))?,
                 dims: a.dims.clone(),
                 display: a.display.clone().or_else(|| b.display.clone()),
             })
@@ -176,7 +200,9 @@ pub fn arith(op: BinOp, a: &Approx, b: &Approx, notes: &mut Notes) -> Result<App
             check_dims(&dims)?;
             Ok(Approx {
                 v,
-                err: a.v.abs() * b.err + b.v.abs() * a.err + a.err * b.err + rounding(v),
+                err: finite_err(
+                    a.v.abs() * b.err + b.v.abs() * a.err + a.err * b.err + rounding(v),
+                )?,
                 display: keep_display(a, b, false, &dims),
                 dims,
             })
@@ -197,7 +223,7 @@ pub fn arith(op: BinOp, a: &Approx, b: &Approx, notes: &mut Notes) -> Result<App
             check_dims(&dims)?;
             Ok(Approx {
                 v,
-                err: (a.err + v.abs() * b.err) / (b.v.abs() - b.err) + rounding(v),
+                err: finite_err((a.err + v.abs() * b.err) / (b.v.abs() - b.err) + rounding(v))?,
                 display: keep_display(a, b, true, &dims),
                 dims,
             })
@@ -237,18 +263,22 @@ pub fn pow(a: &Approx, b: &Approx) -> Result<Approx> {
             a.dims.pow(i?)
         };
         check_dims(&dims)?;
-        let deriv = if n == 0 {
-            0.0
-        } else {
-            f64::from(n) * a.v.powi(n - 1)
-        };
+        // |n·a^(n-1)|·err written as |n·v|·(err/|a|), which does not overflow.
+        let deriv = if n == 0 { 0.0 } else { f64::from(n) * v };
         let display = a
             .display
             .clone()
             .map(|d| UnitExpr(d.0.into_iter().map(|(name, e)| (name, e * n)).collect()));
         return Ok(Approx {
             v,
-            err: deriv.abs() * a.err + rounding(v),
+            err: finite_err(
+                if a.v == 0.0 {
+                    // (0 ± e)^n lies within e^n of 0.
+                    if n > 0 { a.err.powi(n) } else { 0.0 }
+                } else {
+                    deriv.abs() * (a.err / a.v.abs())
+                } + rounding(v),
+            )?,
             dims,
             display: if a.is_plain() { None } else { display },
         });
@@ -269,8 +299,8 @@ pub fn pow(a: &Approx, b: &Approx) -> Result<Approx> {
         return Err(CalqError::new("division by zero"));
     }
     let v = finite(a.v.powf(b.v), "the power")?;
-    let err = (b.v * a.v.powf(b.v - 1.0)).abs() * a.err + (v * a.v.ln()).abs() * b.err;
-    Ok(Approx::number(v, err + rounding(v)))
+    let err = (b.v * v).abs() * (a.err / a.v) + (v * a.v.ln()).abs() * b.err;
+    Ok(Approx::number(v, finite_err(err + rounding(v))?))
 }
 
 /// The value with `digits` significant digits, trimmed, in plain or scientific form.
@@ -296,12 +326,20 @@ fn fmt_sig(v: f64, digits: usize) -> String {
     trim(&format!("{rounded:.decimals$}"))
 }
 
+/// The error with one significant digit, rounded up so it never understates.
 pub fn fmt_err(err: f64) -> String {
     if err == 0.0 {
-        "0".into()
-    } else {
-        format!("{err:.0e}")
+        return "0".into();
     }
+    let exp = err.log10().floor() as i32;
+    let mut mant = (err / 10f64.powi(exp) * (1.0 - 1e-12)).ceil();
+    let mut exp = exp;
+    if mant >= 10.0 {
+        mant = 1.0;
+        exp += 1;
+    }
+    let mant = mant.max(1.0);
+    format!("{mant}e{exp}")
 }
 
 /// Significant digits the error supports (1 to 15).
@@ -351,15 +389,34 @@ pub fn convert_to(a: &Approx, target: &UnitExpr) -> Result<Approx> {
     })
 }
 
-/// A decimal for exact-only code (rounding, money), when the value fits.
+/// The float's own value as a decimal (to 28 decimal places), when it fits. No rounding
+/// to 15 digits: floor(sqrt(2)*1e14) must see 141421356237309.5, not 141421356237310.
 pub fn to_decimal(v: f64) -> Option<Decimal> {
     if !v.is_finite() || v.abs() > 7.9e28 {
         return None;
     }
-    let s = fmt_sig(v, 15);
-    if s.contains('e') {
-        Decimal::from_scientific(&s).ok()
-    } else {
-        s.parse().ok()
+    if v.abs() < 1e-28 {
+        return Some(Decimal::ZERO);
+    }
+    Decimal::from_f64_retain(v)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn error_display_rounds_up() {
+        assert_eq!(fmt_err(1.4e-12), "2e-12");
+        assert_eq!(fmt_err(1e-12), "1e-12");
+        assert_eq!(fmt_err(9.5e-3), "1e-2");
+        assert_eq!(fmt_err(3.0), "3e0");
+    }
+
+    #[test]
+    fn decimal_conversion_keeps_the_float() {
+        let d = to_decimal(std::f64::consts::SQRT_2 * 1e14).unwrap();
+        assert_eq!(d.floor().to_string(), "141421356237309");
+        assert!(to_decimal(1.4e-17).unwrap() > Decimal::ZERO);
     }
 }
