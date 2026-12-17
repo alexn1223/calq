@@ -5,6 +5,8 @@ pub struct CalqError {
     pub message: String,
     pub hint: Option<String>,
     pub suggestions: Vec<String>,
+    /// The exact decimal range was exceeded; plain-number arithmetic may go approximate.
+    pub out_of_range: bool,
 }
 
 pub type Result<T> = std::result::Result<T, CalqError>;
@@ -15,7 +17,13 @@ impl CalqError {
             message: message.into(),
             hint: None,
             suggestions: Vec::new(),
+            out_of_range: false,
         }
+    }
+
+    pub fn range(mut self) -> Self {
+        self.out_of_range = true;
+        self
     }
 
     pub fn hint(mut self, hint: impl Into<String>) -> Self {

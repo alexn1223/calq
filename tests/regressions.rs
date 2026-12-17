@@ -126,9 +126,13 @@ fn i3_on_with_money_points_to_at() {
 
 // I5: precision loss must not be silent.
 #[test]
-fn i5_underflow_is_an_error() {
-    err("0.1^30");
-    err("0.000000000000001 * 0.000000000000001");
+fn i5_underflow_becomes_approximate() {
+    // Not silent: the result is marked approximate instead of rounding to 0.
+    for q in ["0.1^30", "0.000000000000001 * 0.000000000000001"] {
+        let a = ok(q);
+        assert_eq!(a["value"], "1e-30", "{a}");
+        assert!(a["text"].as_str().unwrap().starts_with('≈'), "{a}");
+    }
 }
 
 #[test]

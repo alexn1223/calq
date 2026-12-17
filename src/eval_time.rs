@@ -136,7 +136,7 @@ fn convert(
     at: Option<&Expr>,
     via: Option<&str>,
 ) -> Result<Value> {
-    if !matches!(v, Value::Num(_)) && (at.is_some() || via.is_some()) {
+    if !matches!(v, Value::Num(_) | Value::Approx(_)) && (at.is_some() || via.is_some()) {
         return Err(CalqError::new(
             "'@ date' and 'via' set an exchange rate, but this is not money",
         )
@@ -155,6 +155,38 @@ fn convert(
             let via = via.map(crate::money::parse_source).transpose()?;
             crate::money::convert_quantity(&q, &unit, date, via, ev.ctx.rates, &mut ev.notes)
                 .map(Value::Num)
+        }
+        Value::Approx(a) => {
+            let unit = units::normalize_currencies(&target.unit, &mut ev.notes);
+            let (_, target_dims) = units::factor_of(&unit)?;
+            let money = a.dims.money_code().is_some() || target_dims.money_code().is_some();
+            if !money {
+                return crate::approx::convert_to(&a, &unit).map(Value::Approx);
+            }
+            // Money goes through the exact path; the relative error carries over.
+            let (v, err, disp) = crate::approx::in_display(&a)?;
+            let d = crate::approx::to_decimal(v)
+                .ok_or_else(|| CalqError::new("money amount out of calq's exact range"))?;
+            let q = crate::value::Quantity {
+                value: d,
+                dims: a.dims.clone(),
+                display: Some(disp),
+            };
+            let date = match at {
+                Some(e) => {
+                    let d = ev.eval(e)?;
+                    Some(crate::functions::expect_date(ev, d, "a rate date")?)
+                }
+                None => None,
+            };
+            let via = via.map(crate::money::parse_source).transpose()?;
+            let out =
+                crate::money::convert_quantity(&q, &unit, date, via, ev.ctx.rates, &mut ev.notes)?;
+            let mut r = crate::approx::Approx::from_quantity(&out)?;
+            if v != 0.0 {
+                r.err += r.v.abs() * err / v.abs();
+            }
+            Ok(Value::Approx(r))
         }
         Value::Zoned(z) => {
             let zone = tz::resolve(&target.raw)?;

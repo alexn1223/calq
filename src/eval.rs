@@ -2,6 +2,7 @@
 
 use crate::Ctx;
 use crate::answer::Notes;
+use crate::approx::{self, Approx};
 use crate::ast::{BinOp, Expr, Stmt};
 use crate::error::{CalqError, Result, did_you_mean};
 use crate::num;
@@ -68,6 +69,12 @@ impl<'a, 'r> Evaluator<'a, 'r> {
     pub fn eval(&mut self, e: &Expr) -> Result<Value> {
         match e {
             Expr::Num(n, None) => Ok(Value::Num(Quantity::number(*n))),
+            Expr::ApproxNum(x, u) => {
+                self.notes.assume(
+                    "a number outside calq's exact range (about 1e-28 to 7.9e28) is kept approximate",
+                );
+                Approx::literal(*x, u.as_ref()).map(Value::Approx)
+            }
             Expr::Num(n, Some(u)) => {
                 if let [(name, 1)] = u.0.as_slice() {
                     if crate::units::CALENDAR_UNITS.contains(&name.as_str()) {
@@ -92,6 +99,9 @@ impl<'a, 'r> Evaluator<'a, 'r> {
             Expr::Neg(inner) => {
                 // Flip the sign directly: -5 degC is a temperature, not 0 - 5 degC.
                 let v = self.eval(inner)?;
+                if let Value::Approx(a) = v {
+                    return Ok(Value::Approx(Approx { v: -a.v, ..a }));
+                }
                 let q = self.as_quantity(&v)?;
                 Ok(Value::Num(Quantity {
                     value: -q.value,
@@ -161,9 +171,43 @@ impl<'a, 'r> Evaluator<'a, 'r> {
         crate::eval_time::builtin_var(self, name)
     }
 
+    /// (value, error) of a plain number, exact or approximate.
+    pub fn plain_f64(&self, v: &Value, what: &str) -> Result<(f64, f64)> {
+        match v {
+            Value::Approx(a) if a.is_plain() => Ok((a.v, a.err)),
+            Value::Approx(a) => Err(CalqError::new(format!(
+                "{what} must be a plain number, got {}",
+                a.dims.describe()
+            ))),
+            _ => {
+                let q = self.as_quantity(v)?;
+                if !q.dims.is_none() {
+                    return Err(CalqError::new(format!(
+                        "{what} must be a plain number, got {}",
+                        q.dims.describe()
+                    )));
+                }
+                let a = Approx::from_quantity(q)?;
+                Ok((a.v, a.err))
+            }
+        }
+    }
+
+    /// Any numeric value as an approximate one.
+    pub fn to_approx(&self, v: &Value) -> Result<Approx> {
+        match v {
+            Value::Approx(a) => Ok(a.clone()),
+            other => Approx::from_quantity(self.as_quantity(other)?),
+        }
+    }
+
     pub fn as_quantity<'v>(&self, v: &'v Value) -> Result<&'v Quantity> {
         match v {
             Value::Num(q) => Ok(q),
+            Value::Approx(_) => Err(CalqError::new(
+                "this needs an exact number, got an approximate one",
+            )
+            .hint("round it first, for example round(x, 6)")),
             Value::Name(n) => Err(self.unknown_name(n)),
             other => Err(CalqError::new(format!(
                 "expected a number, got {}",
@@ -173,6 +217,16 @@ impl<'a, 'r> Evaluator<'a, 'r> {
     }
 
     pub fn plain_number(&self, v: &Value, what: &str) -> Result<Decimal> {
+        if let Value::Approx(a) = v {
+            if !a.is_plain() {
+                return Err(CalqError::new(format!(
+                    "{what} must be a plain number, got {}",
+                    a.dims.describe()
+                )));
+            }
+            return approx::to_decimal(a.v)
+                .ok_or_else(|| CalqError::new(format!("{what} is outside calq's exact range")));
+        }
         let q = self.as_quantity(v)?;
         if !q.dims.is_none() {
             return Err(CalqError::new(format!(
@@ -192,8 +246,35 @@ impl<'a, 'r> Evaluator<'a, 'r> {
 
     pub fn binop(&mut self, op: BinOp, a: Value, b: Value) -> Result<Value> {
         match (&a, &b) {
+            (Value::Approx(_), Value::Num(_) | Value::Approx(_))
+            | (Value::Num(_), Value::Approx(_)) => {
+                let (x, y) = (self.to_approx(&a)?, self.to_approx(&b)?);
+                approx::arith(op, &x, &y, &mut self.notes).map(Value::Approx)
+            }
             (Value::Num(x), Value::Num(y)) => {
-                crate::units::arith(op, x, y, &mut self.notes).map(Value::Num)
+                let plain_pow = op == BinOp::Pow
+                    && y.dims.is_none()
+                    && num::to_int(y.value).is_none()
+                    && x.dims.is_none();
+                if plain_pow {
+                    let (ax, ay) = (Approx::from_quantity(x)?, Approx::from_quantity(y)?);
+                    return approx::pow(&ax, &ay).map(Value::Approx);
+                }
+                match crate::units::arith(op, x, y, &mut self.notes) {
+                    Ok(q) => Ok(Value::Num(q)),
+                    Err(e)
+                        if e.out_of_range
+                            && x.dims.money_code().is_none()
+                            && y.dims.money_code().is_none() =>
+                    {
+                        self.notes.assume(
+                            "the exact result left calq's exact range (about 1e-28 to 7.9e28), so it continued as approximate",
+                        );
+                        let (ax, ay) = (Approx::from_quantity(x)?, Approx::from_quantity(y)?);
+                        approx::arith(op, &ax, &ay, &mut self.notes).map(Value::Approx)
+                    }
+                    Err(e) => Err(e),
+                }
             }
             (Value::Name(n), _) | (_, Value::Name(n)) => Err(self.unknown_name(n)),
             _ => crate::eval_time::binop_other(self, op, a, b),

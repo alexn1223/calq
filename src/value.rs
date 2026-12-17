@@ -119,6 +119,8 @@ impl Quantity {
 #[derive(Debug, Clone)]
 pub enum Value {
     Num(Quantity),
+    /// A 64-bit float with an error bound (see `approx`).
+    Approx(crate::approx::Approx),
     Date(Date),
     Time(Time),
     DateTime(DateTime),

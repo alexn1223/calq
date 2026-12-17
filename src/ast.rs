@@ -27,6 +27,8 @@ pub struct Target {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Expr {
     Num(Decimal, Option<UnitExpr>),
+    /// A literal outside the exact decimal range, kept as a float.
+    ApproxNum(f64, Option<UnitExpr>),
     /// Adjacent quantities that are summed: `2h 30min`.
     Juxt(Vec<Expr>),
     Date(Date),

@@ -394,6 +394,10 @@ impl Parser {
 
     fn primary(&mut self) -> Result<Expr> {
         match self.next() {
+            Some(Tok::Big(f, _)) => {
+                let unit = self.unit_after_number()?;
+                Ok(Expr::ApproxNum(f, unit))
+            }
             Some(Tok::Num(n, raw)) => {
                 let unit = self.unit_after_number()?;
                 if unit.is_none() {

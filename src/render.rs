@@ -1,6 +1,7 @@
 //! Values to the answer's `value`, `text` and `type`.
 
 use crate::answer::Notes;
+use crate::approx;
 use crate::error::{CalqError, Result};
 use crate::num;
 use crate::units;
@@ -17,6 +18,9 @@ pub fn kind_of(v: &Value) -> &'static str {
         Value::Num(q) if q.dims.is_none() => "number",
         Value::Num(q) if q.dims.money_code().is_some() => "money",
         Value::Num(_) => "quantity",
+        Value::Approx(a) if a.dims.is_none() => "number",
+        Value::Approx(a) if a.dims.money_code().is_some() => "money",
+        Value::Approx(_) => "quantity",
         Value::Date(_) => "date",
         Value::Time(_) => "time",
         Value::DateTime(_) => "datetime",
@@ -48,6 +52,30 @@ fn quantity(q: &Quantity, notes: &mut Notes) -> Result<(String, String)> {
     Ok((format!("{} {unit}", num::fmt(v)), text))
 }
 
+fn approx_quantity(a: &crate::approx::Approx, notes: &mut Notes) -> Result<(String, String)> {
+    let (v, err, unit) = approx::in_display(a)?;
+    notes.assume(format!(
+        "approximate (64-bit floating point): estimated error ±{}",
+        approx::fmt_err(err)
+    ));
+    let (value, text) = approx::fmt_number(v, err);
+    if unit.0.is_empty() {
+        return Ok((value, text));
+    }
+    let u = units::unit_string(&unit);
+    if let Some(code) = a.dims.money_code() {
+        let d = approx::to_decimal(v).ok_or_else(|| CalqError::new("money amount out of range"))?;
+        return Ok((
+            format!("{value} {u}"),
+            format!(
+                "≈ {} {code}",
+                num::fmt_grouped(d, units::minor_digits(code))
+            ),
+        ));
+    }
+    Ok((format!("{value} {u}"), format!("{text} {u}")))
+}
+
 fn span(s: &jiff::Span) -> String {
     let mut parts = Vec::new();
     let mut push = |n: i64, one: &str, many: &str| {
@@ -70,6 +98,7 @@ pub fn render(v: &Value, notes: &mut Notes) -> Result<Rendered> {
     let kind = kind_of(v);
     let (value, text) = match v {
         Value::Num(q) => quantity(q, notes)?,
+        Value::Approx(a) => approx_quantity(a, notes)?,
         Value::CalSpan(s) => {
             let t = span(s);
             (t.clone(), t)

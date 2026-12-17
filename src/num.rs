@@ -7,6 +7,7 @@ use rust_decimal::{Decimal, RoundingStrategy};
 fn overflow() -> CalqError {
     CalqError::new("number too large")
         .hint("calq keeps up to 28 significant digits (about ±7.9e28)")
+        .range()
 }
 
 pub fn add(a: Decimal, b: Decimal) -> Result<Decimal> {
@@ -20,6 +21,7 @@ pub fn sub(a: Decimal, b: Decimal) -> Result<Decimal> {
 fn underflow() -> CalqError {
     CalqError::new("result too small: it rounds to 0 at 28 decimal places")
         .hint("scale the units instead, for example work in mm or µm rather than km")
+        .range()
 }
 
 pub fn mul(a: Decimal, b: Decimal) -> Result<Decimal> {
@@ -57,9 +59,9 @@ fn num_mul_is(q: Decimal, b: Decimal, a: Decimal) -> bool {
 
 pub fn pow_int(base: Decimal, exp: i64, notes: &mut Notes) -> Result<Decimal> {
     if exp.unsigned_abs() > 1000 {
-        return Err(
-            CalqError::new("exponent too large").hint("use exponents between -1000 and 1000")
-        );
+        return Err(CalqError::new("exponent too large")
+            .hint("use exponents between -1000 and 1000")
+            .range());
     }
     let mut acc = Decimal::ONE;
     for _ in 0..exp.unsigned_abs() {

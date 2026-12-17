@@ -21,6 +21,8 @@ pub enum Kw {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Tok {
     Num(Decimal, String),
+    /// A number outside the exact decimal range: kept as a float.
+    Big(f64, String),
     Date(Date),
     Time(Time),
     DateTime(DateTime),
@@ -51,7 +53,7 @@ pub struct Token {
 impl Tok {
     pub fn describe(&self) -> String {
         match self {
-            Tok::Num(_, raw) => raw.clone(),
+            Tok::Num(_, raw) | Tok::Big(_, raw) => raw.clone(),
             Tok::Date(d) => d.to_string(),
             Tok::Time(t) => t.to_string(),
             Tok::DateTime(dt) => dt.to_string(),
@@ -353,11 +355,16 @@ pub fn lex(src: &str) -> Result<Vec<Token>> {
             } else {
                 Decimal::from_str_exact(&clean)
             };
-            let d = parsed.map_err(|_| {
-                CalqError::new(format!("number '{raw}' is out of range"))
-                    .hint("calq keeps up to 28 significant digits")
-            })?;
-            push(&mut out, Tok::Num(d, clean), &mut space);
+            match parsed {
+                Ok(d) => push(&mut out, Tok::Num(d, clean), &mut space),
+                Err(_) => match clean.parse::<f64>() {
+                    Ok(f) if f.is_finite() => push(&mut out, Tok::Big(f, clean), &mut space),
+                    _ => {
+                        return Err(CalqError::new(format!("number '{raw}' is out of range"))
+                            .hint("calq numbers stop at about 1e308"));
+                    }
+                },
+            }
             continue;
         }
 
