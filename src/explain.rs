@@ -9,7 +9,7 @@ use crate::rates::HttpRates;
 use serde_json::json;
 
 pub const TOPICS: &[&str] = &[
-    "time", "dates", "workdays", "money", "finance", "units", "syntax",
+    "time", "dates", "workdays", "money", "finance", "units", "math", "calculus", "syntax",
 ];
 
 const CHEAT_SHEET: &str = "\
@@ -40,12 +40,16 @@ Units (exact decimals, data rates, temperatures):
   150 km / 2 h -> mph                         → 46.6 mph
   1.5 GB / 20 Mbps -> min                     → 10 min
   72 degF -> degC                             → 22.22 °C
+Math (exact when possible; otherwise ≈ with the estimated error stated):
+  sqrt(2) * sin(30 deg)                       → 0.707106781186
+  integral(e^(-x), x, 0, inf)                 → 1
+  ode(y' = -2*y, y(0) = 1, y(3))              → 0.002478752
 Numbers:
   1500 + 20%                                  → 1800
   let rate = 43.2081; 100 * rate              → 4320.81
 Rules: no thousands separators (1234.5, not 1,234.5); write the zone after a time and
 'on YYYY-MM-DD' for the day. Errors come with a hint and suggestions.
-More: explain time | dates | workdays | money | finance | units | syntax";
+More: explain time | dates | workdays | money | finance | units | math | calculus | syntax";
 
 const TIME: &str = "\
 Time zones
@@ -157,6 +161,62 @@ use them on dates.
   2h 30min -> min                             → 150 min
   2 ha -> m^2                                 → 20000 m^2";
 
+const MATH: &str = "\
+Math functions
+Exact when the result is exact (sqrt(16) = 4, 10! = 3628800); otherwise approximate:
+a 64-bit float whose text starts with ≈ and whose assumptions state the estimated
+error. Only the digits the error supports are shown, so sin(pi) is 0 (±1e-16).
+Numbers beyond the exact range (1e30, 6.626e-34) become approximate, with a note.
+  sqrt(2)                                     → 1.41421356237
+  sqrt(16 m^2)                                → 4 m
+  cbrt(-8)                                    → -2
+  root(81, 4)                                 → 3
+  2^0.5                                       → 1.41421356237
+  ln(e)                                       → 1
+  log10(1000)                                 → 3
+  log(8, 2)                                   → 3
+  exp(1)                                      → 2.718281828459
+  sin(30 deg)                                 → 0.5
+  sin(pi)                                     → 0
+  atan2(1, 1) -> deg                          → 45 deg
+  1 rad -> deg                                → 57.29577951
+  5!                                          → 120
+  binom(50, 25)                               → 126410606437752
+  mod(-7, 3)                                  → 2
+  10^30                                       → 1e30
+Functions: sqrt cbrt root exp ln log10 log2 log(x, base) sin cos tan asin acos atan
+atan2 sinh cosh tanh asinh acosh atanh floor ceil sign mod factorial (n!) binom perm.
+Constants: pi, e. Angles: deg (°) and rad; a plain number in sin/cos/tan is radians.
+log(x) alone is refused (ln or log10?). sqrt(-1) and ln(-1) are errors: no complex
+numbers.";
+
+const CALCULUS: &str = "\
+Calculus (numeric, plain numbers only; each result states its estimated error)
+diff(expr, x, at[, order]) is a derivative at a point (order 1 to 4).
+integral(expr, x, a, b) is a definite integral; bounds may be inf or -inf.
+solve(lhs = rhs, x[, lo..hi]) finds every real root in the range (default -1000..1000).
+  diff(x^3, x, 2)                             → 12
+  diff(sin(x), x, 0, 2)                       → 0
+  integral(sin(x), x, 0, pi)                  → 2
+  integral(e^(-x^2), x, -inf, inf)            → 1.7724538509
+  solve(x^3 = 2 + x, x)                       → 1.52137970680
+  solve(x^2 = 2, x)                           → -1.4142135623731, 1.4142135623731
+Differential equations (initial value problems): one equation per unknown for its
+highest derivative, initial values at one point, and the target value or a table.
+The variable is the free name in the equations (t or x).
+  ode(y' = -2*y, y(0) = 1, y(3))              → 0.002478752
+  ode(y'' = -y, y(0) = 0, y'(0) = 1, y(pi/2)) → 1
+  ode(x' = y, y' = -x, x(0) = 1, y(0) = 0, x(pi)) → -1
+  ode(y' = t, y(0) = 0, y(0..2 by 1))         → y(0) = 0, y(1) = 0.5, y(2) = 2
+check substitutes a proposed solution into the equation at 41 points. Free constants
+(C, C1, A, k) are tried at several values, or fitted to initial values if given.
+  check(y = C*e^(-2*x), y' = -2*y)            → true
+  check(y = C*e^(2*x), y' = -2*y)             → false
+  check(y = C1*sin(x) + C2*cos(x), y'' = -y, y(0) = 2, y'(0) = 3) → true
+No symbolic algebra: derive the formula yourself, then check it here. Write 2*x, not
+2x (2t would read as 2 tonnes). A solution that blows up, or a stiff problem, is an
+error that says so.";
+
 const SYNTAX: &str = "\
 Syntax
 One statement per line or separated by ';'. Each gets its own answer, and a failing
@@ -187,6 +247,8 @@ pub fn text(topic: Option<&str>) -> Result<String> {
             "money" | "currency" | "rates" => MONEY,
             "finance" | "deposit" | "deposits" | "loan" | "loans" | "interest" => FINANCE,
             "units" | "unit" => UNITS,
+            "math" | "functions" | "trig" | "log" => MATH,
+            "calculus" | "ode" | "odes" | "integral" | "derivative" | "solve" | "check" => CALCULUS,
             "syntax" => SYNTAX,
             other => {
                 return Err(CalqError::new(format!("unknown topic '{other}'"))

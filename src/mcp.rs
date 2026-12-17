@@ -12,7 +12,7 @@ use std::io::{self, BufRead, Write};
 const VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
 const INSTRUCTIONS: &str = "calq computes exact answers about time zones, dates, working days, \
-money on a date and units; send it the calculation instead of working it out by hand or writing code. \
+money on a date, units, math and numeric calculus (integrals, roots, ODEs); send it the calculation instead of working it out by hand or writing code. \
 Each answer carries a trace, assumptions and warnings: pass the assumptions and warnings on to the user.";
 
 fn tools() -> Value {
@@ -20,7 +20,8 @@ fn tools() -> Value {
         {
             "name": "eval",
             "title": "Calculate",
-            "description": "Compute exactly: time zones, dates, working days, money on a date, deposits and loans, units. \
+            "description": "Compute exactly: time zones, dates, working days, money on a date, deposits and loans, units, \
+    math functions, derivatives, integrals, roots and differential equations (numeric, with error estimates); check a proposed ODE solution. \
     One expression per line. Returns JSON with value, text, trace, assumptions, warnings. \
     Examples: `18:30 Kyiv -> UTC on 2026-03-29`; `2026-01-31 + 1 month`; \
     `workdays(UA, 2026-12-20..2027-01-10)`; `100 USD -> UAH @ 2026-03-01`; `5 kg * 12.50 UAH/kg`. \
@@ -37,7 +38,7 @@ fn tools() -> Value {
         {
             "name": "explain",
             "title": "Syntax reference",
-            "description": "Syntax reference with tested examples. Topics: time, dates, workdays, money, finance, units, syntax.",
+            "description": "Syntax reference with tested examples. Topics: time, dates, workdays, money, finance, units, math, calculus, syntax.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
