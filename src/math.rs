@@ -144,8 +144,12 @@ pub fn f1(name: &str, x: f64) -> Result<f64> {
         }
         _ => return Err(CalqError::new(format!("unknown function '{name}'"))),
     };
+    if v.is_infinite() {
+        return Err(
+            approx::too_large().hint(format!("{name} overflowed: the result is beyond 1e308"))
+        );
+    }
     approx::finite(v, name)
-        .map_err(|e| e.hint(format!("{name} overflowed: the result is beyond 1e308")))
 }
 
 /// f(a, b) for two-argument functions used in calculus.

@@ -298,32 +298,44 @@ pub fn integrate(f: F, a: f64, b: f64) -> Result<Integral> {
         }
         out
     };
+    // Refining all the way to t = 1 means the integrand never settles toward infinity.
+    let no_settle = || {
+        CalqError::new("the integral does not converge toward infinity: the function does not settle down there")
+            .hint("calq integrates to infinity only functions that decay (e^(-x), 1/x^2); for oscillating ones like sin(x)/x, integrate to a large finite bound and watch how the result changes")
+    };
     let up_tail = |l: f64| {
         move |t: f64| -> Result<f64> {
             let x = l + t / (1.0 - t);
+            if !x.is_finite() {
+                return Err(no_settle());
+            }
             Ok(f(x)? / ((1.0 - t) * (1.0 - t)))
         }
     };
     let down_tail = |u: f64| {
         move |t: f64| -> Result<f64> {
             let x = u - t / (1.0 - t);
+            if !x.is_finite() {
+                return Err(no_settle());
+            }
             Ok(f(x)? / ((1.0 - t) * (1.0 - t)))
         }
     };
     let mut parts: Vec<Integral> = Vec::new();
+    let mut tails: Vec<Integral> = Vec::new();
     match (a.is_finite(), b.is_finite()) {
         (true, true) => parts.push(adaptive(f, a, b)?),
         (true, false) => {
             for (p, q) in decades(a, 1.0) {
                 parts.push(adaptive(f, p, q)?);
             }
-            parts.push(adaptive(&up_tail(a + 1000.0), 0.0, 1.0)?);
+            tails.push(adaptive(&up_tail(a + 1000.0), 0.0, 1.0).map_err(|_| no_settle())?);
         }
         (false, true) => {
             for (p, q) in decades(b, -1.0) {
                 parts.push(adaptive(f, p, q)?);
             }
-            parts.push(adaptive(&down_tail(b - 1000.0), 0.0, 1.0)?);
+            tails.push(adaptive(&down_tail(b - 1000.0), 0.0, 1.0).map_err(|_| no_settle())?);
         }
         (false, false) => {
             // [-1, 1], then 1..10..100..1000 on each side.
@@ -332,10 +344,19 @@ pub fn integrate(f: F, a: f64, b: f64) -> Result<Integral> {
                 parts.push(adaptive(f, p, q)?);
                 parts.push(adaptive(f, -q, -p)?);
             }
-            parts.push(adaptive(&up_tail(1000.0), 0.0, 1.0)?);
-            parts.push(adaptive(&down_tail(-1000.0), 0.0, 1.0)?);
+            tails.push(adaptive(&up_tail(1000.0), 0.0, 1.0).map_err(|_| no_settle())?);
+            tails.push(adaptive(&down_tail(-1000.0), 0.0, 1.0).map_err(|_| no_settle())?);
         }
     }
+    // A tail to infinity must converge like the rest; one that only stops because
+    // floating point runs out (sin(x) out to 1e16) has an error out of all proportion.
+    let finite: f64 = parts.iter().map(|p| p.value).sum();
+    for t in &tails {
+        if t.err > 1e-6 * finite.abs().max(t.value.abs()).max(1e-300) {
+            return Err(no_settle());
+        }
+    }
+    parts.extend(tails);
     let value: f64 = parts.iter().map(|p| p.value).sum();
     let err: f64 = parts.iter().map(|p| p.err).sum::<f64>() + value.abs() * 4.0 * f64::EPSILON;
     if !value.is_finite() || !err.is_finite() {
@@ -346,6 +367,12 @@ pub fn integrate(f: F, a: f64, b: f64) -> Result<Integral> {
         err,
         intervals: parts.iter().map(|p| p.intervals).sum(),
     })
+}
+
+fn not_converged() -> CalqError {
+    CalqError::new("the integral did not converge").hint(
+        "it may diverge, or the function has a singularity in the range; split the range around it",
+    )
 }
 
 /// Initial uniform panels of every range, so one Gauss–Kronrod panel that happens to see
@@ -381,8 +408,7 @@ fn adaptive(f: F, a: f64, b: f64) -> Result<Integral> {
         }
         if heap.len() >= MAX_PIECES {
             if total_err > 1e-3 * total.abs().max(1e-300) {
-                return Err(CalqError::new("the integral did not converge")
-                    .hint("it may diverge, or the function has a singularity in the range; split the range around it"));
+                return Err(not_converged());
             }
             break;
         }
@@ -391,10 +417,29 @@ fn adaptive(f: F, a: f64, b: f64) -> Result<Integral> {
         if m <= p.a || m >= p.b {
             // The interval cannot be split further in floating point.
             heap.push(p);
+            if total_err > 1e-3 * total.abs().max(1e-300) {
+                return Err(not_converged());
+            }
             break;
         }
-        let (v1, e1) = gk15(f, p.a, m)?;
-        let (v2, e2) = gk15(f, m, p.b)?;
+        // A piece a few floats wide whose halves hit the point where f is undefined
+        // (1/sqrt(x) at 0) is kept as it is: its error already covers it.
+        // The outer Kronrod nodes sit 0.43% of the width from the ends, so they round
+        // onto an end once the piece is a few hundred floats wide.
+        let tiny = (p.b - p.a) <= 4096.0 * f64::EPSILON * p.a.abs().max(p.b.abs()).max(1e-300);
+        let halves = gk15(f, p.a, m).and_then(|l| Ok((l, gk15(f, m, p.b)?)));
+        let ((v1, e1), (v2, e2)) = match halves {
+            Ok(h) => h,
+            Err(_) if tiny => {
+                // Fine for 1/sqrt(x) at 0; a pole like 1/x leaves a large error here.
+                heap.push(p);
+                if total_err > 1e-3 * total.abs().max(1e-300) {
+                    return Err(not_converged());
+                }
+                break;
+            }
+            Err(e) => return Err(e),
+        };
         total += v1 + v2 - p.value;
         total_err += e1 + e2 - p.err;
         heap.push(Piece {

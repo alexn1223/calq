@@ -159,7 +159,7 @@ impl Code {
 fn pow(x: f64, y: f64) -> Result<f64> {
     if y.fract() == 0.0 && y.abs() < 1e9 {
         if x == 0.0 && y < 0.0 {
-            return Err(CalqError::new("division by zero"));
+            return Err(crate::num::zero_negative_power());
         }
         return Ok(x.powi(y as i32));
     }
@@ -310,6 +310,12 @@ impl Fn1Var {
 }
 
 pub fn short(x: f64) -> String {
+    if x.is_nan() {
+        return "undefined".into();
+    }
+    if x.is_infinite() {
+        return if x > 0.0 { "∞" } else { "-∞" }.into();
+    }
     approx::fmt_number(x, x.abs() * 1e-6).0
 }
 
@@ -392,7 +398,12 @@ pub fn call(ev: &mut Evaluator, name: &str, args: &[Expr]) -> Result<Value> {
             let code = compile(ev, f, &[var.as_str()])?;
             let ((lo, elo), (hi, ehi)) = (bound_err(ev, a)?, bound_err(ev, b)?);
             let func = Fn1Var { code, var };
-            let mut r = methods::integrate(&|t| func.at(t), lo, hi)?;
+            let mut r = methods::integrate(&|t| func.at(t), lo, hi).map_err(|e| {
+                if e.hint.is_some() || !e.message.contains(" at ") {
+                    return e;
+                }
+                e.hint("if the function has a singularity there that can be integrated, split the range at that point: integral(f, x, a, p) + integral(f, x, p, b)")
+            })?;
             for (x, e) in [(lo, elo), (hi, ehi)] {
                 if e > 0.0 {
                     if let Ok(fx) = func.at(x) {

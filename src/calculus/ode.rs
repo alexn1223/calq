@@ -13,6 +13,7 @@ use crate::value::Value;
 
 const USAGE: &str = "ode(y' = -2*y, y(0) = 1, y(3)); higher order: ode(y'' = -y, y(0) = 0, y'(0) = 1, y(5)); a table: y(0..3 by 0.5)";
 const MAX_STEPS: usize = 1_000_000;
+const TIME_LIMIT_SECS: u64 = 10;
 const MAX_POINTS: usize = 10_000;
 
 /// `y''` → ("y", 2).
@@ -256,8 +257,10 @@ pub fn ode(ev: &mut Evaluator, args: &[Expr]) -> Result<Value> {
         Target::Table(ts) => ts.clone(),
     };
 
-    let (coarse, steps) = solve_at(&deriv, t0, &y0, &points, 1e-10, 1e-12, &indep)?;
-    let (fine, _) = solve_at(&deriv, t0, &y0, &points, 1e-12, 1e-14, &indep)?;
+    // One wall-clock limit for both runs, so an expensive right-hand side cannot hang.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(TIME_LIMIT_SECS);
+    let (coarse, steps) = solve_at(&deriv, t0, &y0, &points, (1e-10, 1e-12), &indep, deadline)?;
+    let (fine, _) = solve_at(&deriv, t0, &y0, &points, (1e-12, 1e-14), &indep, deadline)?;
     ev.notes.trace(format!(
         "Dormand–Prince 5(4) from {indep} = {}, {steps} steps; checked against a run with 100× tighter tolerance",
         short(t0)
@@ -350,9 +353,9 @@ fn solve_at(
     t0: f64,
     y0: &[f64],
     points: &[f64],
-    rtol: f64,
-    atol: f64,
+    (rtol, atol): (f64, f64),
     indep: &str,
+    deadline: std::time::Instant,
 ) -> Result<(Vec<Vec<f64>>, usize)> {
     let mut out = vec![Vec::new(); points.len()];
     let mut steps = 0;
@@ -378,6 +381,7 @@ fn solve_at(
                 t1: points[i],
                 rtol,
                 atol,
+                deadline,
             };
             let (ty, n) = integrate(f, &y, &span, indep, MAX_STEPS.saturating_sub(steps))?;
             steps += n;
@@ -390,6 +394,7 @@ fn solve_at(
 }
 
 struct Span {
+    deadline: std::time::Instant,
     t0: f64,
     t1: f64,
     rtol: f64,
@@ -426,11 +431,20 @@ fn integrate(
     };
     while (t1 - t) * dir > 0.0 {
         if steps >= budget {
+            // Either the interval is long for how fast the solution changes
+            // (y'' = -y to t = 1e6 is 160,000 periods), or the problem is stiff.
             return Err(CalqError::new(format!(
-                "the problem looks stiff: more than {MAX_STEPS} steps before {indep} = {}",
+                "more than {MAX_STEPS} steps needed before {indep} = {}: the interval is long for how fast the solution changes, or the problem is stiff",
                 short(t1)
             ))
-            .hint("calq has no stiff solver; try a shorter interval"));
+            .hint("ask for a nearer point; calq has no stiff solver"));
+        }
+        if steps % 1024 == 0 && std::time::Instant::now() > sp.deadline {
+            return Err(CalqError::new(format!(
+                "the solver stopped after {TIME_LIMIT_SECS} seconds at {indep} = {}",
+                short(t)
+            ))
+            .hint("the equation is expensive to evaluate or the interval is long; ask for a nearer point"));
         }
         if (t + h - t1) * dir > 0.0 {
             h = t1 - t;

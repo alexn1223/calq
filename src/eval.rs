@@ -37,6 +37,10 @@ impl<'a, 'r> Evaluator<'a, 'r> {
     pub fn eval_stmt(&mut self, stmt: &Stmt) -> Result<Value> {
         match stmt {
             Stmt::Let(name, e) => {
+                if name.contains('\'') {
+                    return Err(CalqError::new(format!("'{name}' cannot be a variable name"))
+                        .hint("a name with ' means a derivative inside ode and check; pick a name without '"));
+                }
                 if crate::math::CONSTANTS.contains(&name.as_str()) {
                     return Err(CalqError::new(format!("'{name}' is a built-in constant"))
                         .hint("pick another name for your variable"));

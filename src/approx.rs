@@ -253,7 +253,7 @@ pub fn pow(a: &Approx, b: &Approx) -> Result<Approx> {
     if whole {
         let n = b.v as i32;
         if a.v == 0.0 && n < 0 {
-            return Err(CalqError::new("division by zero"));
+            return Err(crate::num::zero_negative_power());
         }
         let v = finite(a.v.powi(n), "the power")?;
         let i = i8::try_from(n).map_err(|_| CalqError::new("exponent too large for a unit"));
@@ -296,7 +296,7 @@ pub fn pow(a: &Approx, b: &Approx) -> Result<Approx> {
         if b.v > 0.0 {
             return Ok(Approx::number(0.0, 0.0));
         }
-        return Err(CalqError::new("division by zero"));
+        return Err(crate::num::zero_negative_power());
     }
     let v = finite(a.v.powf(b.v), "the power")?;
     let err = (b.v * v).abs() * (a.err / a.v) + (v * a.v.ln()).abs() * b.err;

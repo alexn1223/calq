@@ -63,6 +63,9 @@ pub fn pow_int(base: Decimal, exp: i64, notes: &mut Notes) -> Result<Decimal> {
             .hint("use exponents between -1000 and 1000")
             .range());
     }
+    if base.is_zero() && exp < 0 {
+        return Err(zero_negative_power());
+    }
     let mut acc = Decimal::ONE;
     for _ in 0..exp.unsigned_abs() {
         acc = mul(acc, base)?;
@@ -135,4 +138,10 @@ pub fn fmt_grouped(d: Decimal, minor: u32) -> String {
         Some(f) => format!("{sign}{grouped}.{f}"),
         None => format!("{sign}{grouped}"),
     }
+}
+
+/// 0 to a negative power is 1/0.
+pub fn zero_negative_power() -> CalqError {
+    CalqError::new("division by zero: 0 to a negative power is 1/0")
+        .hint("a negative power divides by the base, so the base must not be 0")
 }

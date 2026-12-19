@@ -531,6 +531,23 @@ pub fn arith(op: BinOp, x: &Quantity, y: &Quantity, notes: &mut Notes) -> Result
             })
         }
         BinOp::Mul | BinOp::Div => {
+            // An angle times a length is an arc length: the angle goes in as radians,
+            // a plain number (30 deg × 2 m = 1.047 m, as θ·r).
+            let as_radians =
+                |q: &Quantity, other: &Quantity, notes: &mut Notes| -> Result<Option<Quantity>> {
+                    match &q.display {
+                        Some(u) if crate::math::is_angle(u) && !other.dims.is_none() => Ok(Some(
+                            Quantity::number(rescale(q.value, u, &UnitExpr(vec![]), notes)?),
+                        )),
+                        _ => Ok(None),
+                    }
+                };
+            if let Some(xr) = as_radians(x, y, notes)? {
+                return arith(op, &xr, y, notes);
+            }
+            if let Some(yr) = as_radians(y, x, notes)? {
+                return arith(op, x, &yr, notes);
+            }
             let sign = if op == BinOp::Mul { 1 } else { -1 };
             let mut value = if op == BinOp::Mul {
                 num::mul(x.value, y.value)?
