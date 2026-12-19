@@ -9,6 +9,7 @@ repository = "https://github.com/alexn1223/calq"
 readme = "README.md"
 keywords = ["calculator", "mcp", "agents", "timezone", "currency"]
 categories = ["command-line-utilities", "date-and-time"]
+include = ["/src/**", "/tests/**", "/Cargo.toml", "/Cargo.lock", "/README.md", "/LICENSE-*"]
 
 [dependencies]
 clap = { version = "4.6", features = ["derive"] }

@@ -68,11 +68,13 @@ The model alone is already good at this: its one miss was a nonlinear pendulum, 
 
 ## Install
 
-Download a binary from [Releases](https://github.com/alexn1223/calq/releases) (macOS arm64/x86_64, Linux x86_64 static, Windows x86_64), or build from source:
+With Rust installed:
 
 ```sh
-cargo install --git https://github.com/alexn1223/calq
+cargo install calq
 ```
+
+Or download a binary from [Releases](https://github.com/alexn1223/calq/releases) (macOS arm64/x86_64, Linux x86_64 static, Windows x86_64).
 
 ## Connect it to your agent
 
